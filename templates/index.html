@@ -1,0 +1,1691 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Profilent - Mass Email Sender & Dashboard MailMerge</title>
+  <link rel="icon" type="image/png" href="/static/img/logo.png">
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <!-- Custom Outlook CSS -->
+  <link rel="stylesheet" href="/static/css/outlook.css?v=20261202h">
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            outlook: {
+              50: '#f0f6fc',
+              100: '#c7e0f4',
+              500: '#2a94f4',
+              600: '#1b82e2',
+              700: '#106ebe',
+              800: '#004578',
+              gray: '#f4f8fe',
+              dark: '#201f1e'
+            }
+          }
+        }
+      }
+    }
+  </script>
+</head>
+<body class="bg-gray-100 text-[#323130] flex flex-col h-screen overflow-hidden">
+
+  <!-- ==================================================== -->
+  <!-- LOGIN OVERLAY                                        -->
+  <!-- ==================================================== -->
+  <div id="login-modal" class="hidden fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+    <div class="bg-white rounded-xl shadow-2xl max-w-md w-full overflow-hidden border border-gray-200 animate-fadeIn">
+      <!-- Header -->
+      <div class="bg-[#2a94f4] p-6 text-white text-center">
+        <div class="w-16 h-16 flex items-center justify-center mx-auto mb-3">
+          <img src="/static/img/logo.png?v=2" alt="Profilent Logo" class="w-full h-full object-contain">
+        </div>
+        <h2 class="text-2xl font-bold tracking-tight">Mass Email Sender</h2>
+        <p class="text-blue-100 text-xs mt-1">Profilent Business Portal & Mailmerge</p>
+      </div>
+
+      <!-- Form -->
+      <div class="p-6 space-y-4">
+        <div id="login-error" class="hidden p-3 bg-red-50 text-red-700 text-xs rounded-lg border border-red-200 flex items-center space-x-2">
+          <i data-lucide="alert-circle" class="w-4 h-4 flex-shrink-0"></i>
+          <span id="login-error-msg">Invalid credentials</span>
+        </div>
+
+        <div>
+          <label class="block text-xs font-semibold text-gray-700 uppercase tracking-wider mb-1">Username</label>
+          <div class="relative">
+            <i data-lucide="user" class="w-4 h-4 text-gray-400 absolute left-3 top-3"></i>
+            <input type="text" id="login-username" autocomplete="off" class="w-full pl-9 pr-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-[#2a94f4] focus:outline-none" placeholder="Enter username">
+          </div>
+        </div>
+
+        <div>
+          <label class="block text-xs font-semibold text-gray-700 uppercase tracking-wider mb-1">Password</label>
+          <div class="relative">
+            <i data-lucide="lock" class="w-4 h-4 text-gray-400 absolute left-3 top-3"></i>
+            <input type="password" id="login-password" autocomplete="off" class="w-full pl-9 pr-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-[#2a94f4] focus:outline-none" placeholder="Enter password">
+          </div>
+        </div>
+
+        <button onclick="handleLogin()" id="login-btn" class="w-full py-2.5 bg-[#2a94f4] hover:bg-[#1b82e2] text-white font-medium rounded-lg text-sm transition shadow flex items-center justify-center space-x-2">
+          <span>Sign In to Mail Console</span>
+          <i data-lucide="arrow-right" class="w-4 h-4"></i>
+        </button>
+      </div>
+
+      <div class="bg-gray-50 px-6 py-3 border-t text-center text-xs text-gray-500">
+        Profilent Automated Email Dispatcher v2.0
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================================================== -->
+  <!-- TOP APP BAR (Outlook Theme)                          -->
+  <!-- ==================================================== -->
+  <header class="outlook-header h-14 flex items-center justify-between px-5 z-40 relative flex-shrink-0 gap-4">
+    <div class="flex items-center flex-shrink-0">
+      <img src="/static/img/logo.png?v=2" alt="Profilent Logo" class="w-9 h-9 object-contain">
+    </div>
+
+    <!-- Workspace Navigation (Aligned Right, Merged in Navbar) -->
+    <nav class="hidden md:flex items-center space-x-1 bg-black/10 p-1 rounded-full overflow-x-auto ml-auto">
+      <button onclick="switchTab('compose')" id="tab-btn-compose" class="tab-btn nav-pill-btn active px-3.5 py-1.5 rounded-full flex items-center space-x-1.5 text-xs whitespace-nowrap cursor-pointer">
+        <i data-lucide="send" class="w-3.5 h-3.5"></i>
+        <span>Campaign</span>
+      </button>
+      <button onclick="switchTab('master')" id="tab-btn-master" class="tab-btn nav-pill-btn px-3.5 py-1.5 rounded-full flex items-center space-x-1.5 text-xs font-medium whitespace-nowrap cursor-pointer">
+        <i data-lucide="shield-alert" class="w-3.5 h-3.5"></i>
+        <span>Master Dashboard</span>
+        <span id="badge-master-count" class="nav-badge text-[10px] font-bold px-2 py-0.5 rounded-full">0</span>
+      </button>
+    </nav>
+
+    <!-- Admin Avatar Menu (End of right-hand side in navbar) -->
+    <div class="relative flex-shrink-0">
+      <button onclick="toggleAdminMenu(event)" id="admin-menu-btn" title="Admin Menu" class="flex items-center rounded-full focus:outline-none hover:ring-2 hover:ring-white/60 transition">
+        <img src="/static/img/admin-avatar.jpg" alt="Admin" class="w-9 h-9 rounded-full object-cover border border-white/70 bg-white">
+      </button>
+      <div id="admin-dropdown-menu" class="hidden absolute right-0 mt-2 w-44 bg-white rounded-xl border border-gray-200 shadow-lg py-1 text-xs text-gray-700 z-50">
+        <div class="px-3 py-2 border-b border-gray-100 text-[11px] text-gray-500">
+          Signed in as <b class="text-gray-800">Admin</b>
+        </div>
+        <button onclick="handleLogout()" class="w-full text-left px-3 py-2 hover:bg-gray-50 text-red-600 font-medium flex items-center space-x-2">
+          <i data-lucide="log-out" class="w-3.5 h-3.5"></i>
+          <span>Sign Out</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- ==================================================== -->
+  <!-- MAIN CONTENT AREA (Full Width Workspace)             -->
+  <!-- ==================================================== -->
+  <div class="flex flex-1 overflow-hidden">
+    <main class="flex-1 overflow-y-auto p-3 md:p-4 bg-[#f4f8fe]">
+
+    <!-- ================================================== -->
+    <!-- TAB 1: MASS EMAIL SENDER (Compact Minimal Design)   -->
+    <!-- ================================================== -->
+    <div id="tab-content-compose" class="tab-view w-full">
+      <div class="flex flex-col lg:flex-row gap-4 items-start">
+
+        <!-- LEFT SIDEBAR: Metric Cards + Senders -->
+        <aside id="campaign-senders-sidebar" class="w-full lg:w-72 flex-shrink-0 space-y-2.5">
+          <!-- Sidebar Metric Cards (2x2 Grid) -->
+          <div class="grid grid-cols-2 gap-2">
+            <div class="bg-white rounded-xl border border-slate-200/90 p-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              <div class="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                <span>Campaigns</span>
+                <i data-lucide="layers" class="w-3.5 h-3.5 text-[#2a94f4]"></i>
+              </div>
+              <div class="text-lg font-bold text-slate-800 mt-0.5" id="camp-metric-total">0</div>
+              <div class="text-[10px] text-slate-400">Saved drafts</div>
+            </div>
+            <div class="bg-white rounded-xl border border-slate-200/90 p-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              <div class="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                <span>Sent</span>
+                <i data-lucide="check-circle-2" class="w-3.5 h-3.5 text-emerald-600"></i>
+              </div>
+              <div class="text-lg font-bold text-emerald-600 mt-0.5" id="camp-metric-sent">0</div>
+              <div class="text-[10px] text-slate-400">Total delivered</div>
+            </div>
+            <div class="bg-white rounded-xl border border-slate-200/90 p-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              <div class="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                <span>Success</span>
+                <i data-lucide="trending-up" class="w-3.5 h-3.5 text-[#2a94f4]"></i>
+              </div>
+              <div class="text-lg font-bold text-[#2a94f4] mt-0.5" id="camp-metric-rate">100%</div>
+              <div class="text-[10px] text-slate-400">Delivery rate</div>
+            </div>
+            <div class="bg-white rounded-xl border border-slate-200/90 p-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              <div class="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                <span>Quota</span>
+                <i data-lucide="gauge" class="w-3.5 h-3.5 text-slate-500"></i>
+              </div>
+              <div class="text-lg font-bold text-slate-800 mt-0.5" id="camp-metric-quota">0 / 0</div>
+              <div class="text-[10px] text-slate-400">Today's limit</div>
+            </div>
+          </div>
+
+          <div class="bg-white rounded-xl border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] px-3.5 py-2.5 flex items-center justify-between gap-2">
+            <div class="flex items-center space-x-2">
+              <i data-lucide="users" class="w-4 h-4 text-[#2a94f4]"></i>
+              <span class="text-xs font-bold text-slate-800">Senders</span>
+              <span id="badge-sender-count" class="bg-blue-50 text-[#2a94f4] text-[10px] font-bold px-2 py-0.5 rounded-full border border-blue-100">1</span>
+            </div>
+            <div class="flex items-center space-x-1.5">
+              <button onclick="openBulkSendersModal()" title="Bulk Add Senders" class="px-2 py-1 bg-slate-50 hover:bg-slate-100 text-slate-700 font-medium rounded-lg border border-slate-200 text-[11px] flex items-center space-x-1 transition">
+                <i data-lucide="users-round" class="w-3 h-3 text-[#2a94f4]"></i>
+                <span>Bulk</span>
+              </button>
+              <button onclick="openAddSenderModal()" title="Add Sender Email" class="px-2.5 py-1 bg-[#2a94f4] hover:bg-[#1b82e2] text-white font-medium rounded-lg text-[11px] flex items-center space-x-1 transition">
+                <i data-lucide="plus" class="w-3 h-3"></i>
+                <span>Add</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Senders Cards Stack -->
+          <div class="space-y-2.5" id="senders-cards-container">
+            <!-- Dynamically populated -->
+          </div>
+        </aside>
+
+        <!-- RIGHT MAIN DATA DASHBOARD (Campaigns & Results Tables) -->
+        <div class="flex-1 min-w-0 w-full space-y-3">
+          <!-- Top Bar -->
+          <div class="bg-white rounded-xl border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 class="text-sm font-bold text-slate-800">Campaigns &amp; Results</h2>
+              <p class="text-[11px] text-slate-500">Manage saved campaigns and track recent dispatch results at a glance.</p>
+            </div>
+            <div class="flex items-center gap-2 flex-wrap">
+              <div class="relative">
+                <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2"></i>
+                <input type="text" id="campaign-table-search" oninput="renderCampaignItems()" placeholder="Filter campaigns..." class="pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-[#2a94f4] w-44 sm:w-52">
+              </div>
+              <button onclick="createNewCampaignItem()" class="px-3.5 py-1.5 bg-[#2a94f4] hover:bg-[#1b82e2] text-white font-medium rounded-lg text-xs flex items-center space-x-1.5 transition shadow-xs">
+                <i data-lucide="plus-circle" class="w-3.5 h-3.5"></i>
+                <span>Create Campaign</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Saved Campaigns Table -->
+          <div class="bg-white rounded-xl border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden">
+            <div class="px-4 py-2.5 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
+              <span class="text-xs font-bold text-slate-700">Your Campaigns</span>
+              <span class="text-[11px] text-slate-400" id="campaign-table-count">0 total</span>
+            </div>
+            <div class="overflow-x-auto">
+              <table class="min-w-full divide-y divide-slate-100 text-xs">
+                <thead class="bg-slate-50/70 text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+                  <tr>
+                    <th class="px-4 py-2 text-left">Campaign</th>
+                    <th class="px-4 py-2 text-left">Subject</th>
+                    <th class="px-4 py-2 text-left whitespace-nowrap">Created</th>
+                    <th class="px-4 py-2 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="main-campaigns-list" class="divide-y divide-slate-100 bg-white">
+                  <tr>
+                    <td colspan="4" class="px-4 py-8 text-center text-slate-400 text-xs">
+                      No campaigns created yet. Click <b>Create Campaign</b> to start.
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Full MailMerge Dispatch Results Table -->
+          <div class="bg-white rounded-xl border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden">
+            <div class="px-4 py-2.5 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
+              <div class="flex items-center space-x-2">
+                <span class="text-xs font-bold text-slate-700">Campaign Dispatch Results</span>
+                <span class="text-[11px] text-slate-400" id="campaign-results-count">0 sessions</span>
+              </div>
+              <button onclick="loadDashboardData()" class="text-[11px] text-[#2a94f4] hover:underline font-medium flex items-center space-x-1">
+                <i data-lucide="refresh-cw" class="w-3 h-3"></i>
+                <span>Refresh</span>
+              </button>
+            </div>
+            <div class="overflow-x-auto max-h-[460px]">
+              <table class="min-w-full divide-y divide-slate-100 text-xs">
+                <thead class="bg-slate-50/90 text-[10px] uppercase tracking-wider text-slate-400 font-semibold sticky top-0 z-10">
+                  <tr>
+                    <th class="px-4 py-2 text-left">Session ID</th>
+                    <th class="px-4 py-2 text-left">Campaign / Group</th>
+                    <th class="px-4 py-2 text-left">Sender</th>
+                    <th class="px-4 py-2 text-center">Total</th>
+                    <th class="px-4 py-2 text-center">Sent / Failed</th>
+                    <th class="px-4 py-2 text-center">Status</th>
+                    <th class="px-4 py-2 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="campaign-results-tbody" class="divide-y divide-slate-100 bg-white">
+                  <tr>
+                    <td colspan="7" class="px-4 py-6 text-center text-slate-400 text-xs">Loading dispatch results...</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ================================================== -->
+    <!-- CAMPAIGN COMPOSE MODAL (Alert Box)                 -->
+    <!-- ================================================== -->
+    <div id="modal-campaign-compose" class="fixed inset-0 bg-black/50 backdrop-blur-[2px] z-[45] hidden flex items-center justify-center p-3 md:p-5" onclick="if(event.target===this) closeCampaignComposeModal()">
+      <div class="bg-[#f4f8fe] rounded-2xl shadow-2xl border border-slate-200 w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden animate-fadeIn">
+        <!-- Modal Header -->
+        <div class="bg-white border-b border-slate-200 px-4 py-2.5 flex items-center justify-between flex-shrink-0">
+          <div class="flex items-center space-x-2">
+            <i data-lucide="send" class="w-4 h-4 text-[#2a94f4]"></i>
+            <h3 class="text-sm font-bold text-slate-800" id="modal-campaign-compose-title">Campaign Composer</h3>
+          </div>
+          <button onclick="closeCampaignComposeModal()" class="p-1 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition" title="Close">
+            <i data-lucide="x" class="w-4 h-4"></i>
+          </button>
+        </div>
+
+        <!-- Scrollable Compose Content -->
+        <div class="flex-1 overflow-y-auto p-3 md:p-4 space-y-2.5">
+      
+      <!-- Top Action Ribbon for Email Compose -->
+      <div class="bg-white rounded-xl border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-1.5">
+          <!-- Direct Sent Button -->
+          <button onclick="triggerDirectSend()" id="btn-direct-send" class="px-3.5 py-1.5 bg-[#2a94f4] hover:bg-[#1b82e2] text-white font-medium rounded-lg text-xs flex items-center space-x-1.5 transition shadow-xs">
+            <i data-lucide="send" class="w-3.5 h-3.5"></i>
+            <span id="btn-direct-send-label">Direct Sent</span>
+          </button>
+
+          <!-- Email Validator Path Button -->
+          <button onclick="triggerValidateThenSend()" id="btn-validate-send" class="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-medium rounded-lg text-xs flex items-center space-x-1.5 transition shadow-xs">
+            <i data-lucide="shield-check" class="w-3.5 h-3.5"></i>
+            <span>Email Validator & Sent</span>
+          </button>
+
+          <div class="h-4 w-px bg-slate-200 mx-0.5 hidden sm:block"></div>
+
+          <!-- Preview Button -->
+          <button onclick="openPreviewModal()" class="px-2.5 py-1.5 bg-slate-50 hover:bg-slate-100 text-slate-700 font-medium rounded-lg border border-slate-200/80 text-xs flex items-center space-x-1.5 transition">
+            <i data-lucide="eye" class="w-3.5 h-3.5 text-slate-500"></i>
+            <span>Preview</span>
+          </button>
+
+          <!-- Save Draft Button -->
+          <button onclick="saveCurrentDraft()" class="px-2.5 py-1.5 bg-slate-50 hover:bg-slate-100 text-slate-700 font-medium rounded-lg border border-slate-200/80 text-xs flex items-center space-x-1.5 transition">
+            <i data-lucide="save" class="w-3.5 h-3.5 text-slate-500"></i>
+            <span>Save Draft</span>
+          </button>
+        </div>
+
+        <!-- Timing & Gap Controls -->
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+          <!-- Gap Between Emails -->
+          <div class="flex items-center space-x-1 bg-slate-50/90 px-2 py-1 rounded-lg border border-slate-200/90 text-slate-700" title="Throttle delay between sending each email">
+            <i data-lucide="timer" class="w-3.5 h-3.5 text-[#2a94f4]"></i>
+            <span class="text-[11px] font-medium text-slate-500">Gap</span>
+            <input type="number" id="compose-gap-val" value="2" min="1" max="3600" class="w-10 bg-white border border-slate-200 rounded px-1 py-0.5 text-[11px] text-center font-semibold text-slate-800 focus:outline-none focus:border-[#2a94f4]">
+            <select id="compose-gap-unit" class="bg-white border border-slate-200 rounded px-1 py-0.5 text-[11px] text-slate-700 focus:outline-none focus:border-[#2a94f4]">
+              <option value="minutes" selected>Mins</option>
+              <option value="seconds">Secs</option>
+            </select>
+            <!-- Presets -->
+            <div class="hidden sm:flex items-center space-x-0.5 text-[10px] pl-1 border-l border-slate-200">
+              <button onclick="setGapPreset(15, 'seconds')" class="px-1.5 py-0.5 text-slate-600 hover:bg-white hover:text-[#2a94f4] rounded transition">15s</button>
+              <button onclick="setGapPreset(1, 'minutes')" class="px-1.5 py-0.5 text-slate-600 hover:bg-white hover:text-[#2a94f4] rounded transition">1m</button>
+              <button onclick="setGapPreset(2, 'minutes')" class="px-1.5 py-0.5 text-slate-800 hover:bg-white hover:text-[#2a94f4] rounded font-semibold transition">2m</button>
+              <button onclick="setGapPreset(5, 'minutes')" class="px-1.5 py-0.5 text-slate-600 hover:bg-white hover:text-[#2a94f4] rounded transition">5m</button>
+            </div>
+          </div>
+
+          <!-- Schedule or Send Now Selector -->
+          <div class="flex items-center space-x-1.5 bg-slate-50/90 px-2 py-1 rounded-lg border border-slate-200/90 text-slate-700">
+            <i data-lucide="calendar-clock" class="w-3.5 h-3.5 text-purple-600"></i>
+            <select id="compose-send-timing" onchange="toggleScheduleOptions()" class="bg-transparent text-[11px] font-semibold text-slate-700 focus:outline-none cursor-pointer">
+              <option value="now">⚡ Send Now</option>
+              <option value="schedule">⏰ Schedule</option>
+            </select>
+          </div>
+
+          <!-- Dry Run Mode -->
+          <label class="flex items-center space-x-1.5 cursor-pointer bg-slate-50/90 hover:bg-amber-50/60 px-2.5 py-1 rounded-lg border border-slate-200/90 text-slate-700 transition">
+            <input type="checkbox" id="check-dry-run" class="rounded text-amber-600 focus:ring-amber-500 w-3.5 h-3.5">
+            <span class="font-medium text-[11px]">Dry Run</span>
+          </label>
+        </div>
+      </div>
+
+      <!-- Expandable Schedule & Timezone Details Banner -->
+      <div id="schedule-options-banner" class="hidden bg-purple-50/70 border border-purple-200/80 rounded-xl px-3.5 py-2.5 space-y-2 text-xs">
+        <div class="flex items-center justify-between">
+          <div class="flex items-center space-x-2 text-purple-900 font-semibold">
+            <i data-lucide="clock" class="w-3.5 h-3.5 text-purple-600"></i>
+            <span>Schedule Email Dispatch</span>
+          </div>
+          <span class="text-[11px] text-purple-700">Starts automatically at the chosen wall-clock time &amp; timezone.</span>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div>
+            <label class="block text-[11px] font-semibold text-purple-950 mb-1">Date &amp; Time</label>
+            <input type="datetime-local" id="compose-schedule-time" class="w-full bg-white border border-purple-200 rounded-lg px-2.5 py-1 text-xs font-mono focus:outline-none focus:border-purple-500">
+          </div>
+          <div>
+            <label class="block text-[11px] font-semibold text-purple-950 mb-1">Target Timezone</label>
+            <select id="compose-schedule-timezone" class="w-full bg-white border border-purple-200 rounded-lg px-2.5 py-1 text-xs font-medium focus:outline-none focus:border-purple-500">
+              <!-- Populated dynamically from /api/timezones -->
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <!-- Main Compose Card (Minimalistic Hairline Layout) -->
+      <div class="bg-white rounded-xl border border-slate-200/90 shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden divide-y divide-slate-100">
+
+        <!-- Campaign Name Field -->
+        <div class="flex items-center px-4 py-2 bg-slate-50/30">
+          <label class="w-20 text-[11px] font-semibold uppercase tracking-wider text-slate-400">Campaign</label>
+          <input type="text" id="sidebar-campaign-name" placeholder="Optional campaign name (e.g. Q4 Cleaning Outreach)" class="flex-1 text-xs bg-transparent border-0 px-1 py-0.5 text-slate-800 placeholder-slate-400 focus:outline-none">
+        </div>
+        
+        <!-- From Field (Multi-Sender Selection) -->
+        <div class="flex flex-wrap items-center px-4 py-2 gap-2">
+          <label class="w-20 text-[11px] font-semibold uppercase tracking-wider text-slate-400">From</label>
+          <div class="flex-1 flex flex-wrap items-center justify-between gap-2">
+            <div id="compose-senders-list" class="flex flex-wrap items-center gap-1.5">
+              <!-- Dynamically populated multi-sender checkboxes -->
+            </div>
+            <div class="flex items-center space-x-3 text-[11px]">
+              <button type="button" onclick="toggleAllComposeSenders()" class="text-[#2a94f4] hover:underline font-medium">Select All</button>
+              <button type="button" onclick="openAddSenderModal()" title="Add Sender" class="text-slate-500 hover:text-[#2a94f4] flex items-center space-x-1 transition">
+                <i data-lucide="plus-circle" class="w-3 h-3"></i>
+                <span>Add Sender</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Password input if sender has no saved password -->
+        <div id="sender-pwd-prompt-row" class="hidden flex items-center bg-amber-50/60 px-4 py-2">
+          <label class="w-20 text-[11px] font-semibold uppercase tracking-wider text-amber-700">Password</label>
+          <div class="flex-1 flex items-center space-x-2">
+            <input type="password" id="compose-sender-password" placeholder="Enter Hostinger / SMTP password for selected sender" class="flex-1 text-xs bg-white border border-amber-300 rounded-lg px-2.5 py-1 focus:outline-none focus:border-[#2a94f4]">
+            <span class="text-[11px] text-amber-700">Required to connect &amp; send</span>
+          </div>
+        </div>
+
+        <!-- Receiver (To) Field with Single vs Multiple vs Contact Group Toggle -->
+        <div class="px-4 py-2.5 bg-slate-50/30 space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center space-x-3">
+              <span class="w-17 text-[11px] font-semibold uppercase tracking-wider text-slate-400">To</span>
+              <div class="inline-flex items-center rounded-lg bg-slate-200/70 p-0.5 text-[11px] font-medium">
+                <button type="button" onclick="setReceiverMode('group')" id="btn-mode-group" class="px-2.5 py-1 rounded-md bg-white text-[#2a94f4] font-semibold shadow-2xs inline-flex items-center space-x-1 whitespace-nowrap">
+                  <i data-lucide="folder-users" class="w-3 h-3 flex-shrink-0"></i>
+                  <span>Contact Group</span>
+                </button>
+                <button type="button" onclick="setReceiverMode('multiple')" id="btn-mode-multiple" class="px-2.5 py-1 rounded-md text-slate-600 hover:text-slate-900 inline-flex items-center whitespace-nowrap">
+                  Multiple (10-50)
+                </button>
+                <button type="button" onclick="setReceiverMode('single')" id="btn-mode-single" class="px-2.5 py-1 rounded-md text-slate-600 hover:text-slate-900 inline-flex items-center whitespace-nowrap">
+                  Single
+                </button>
+              </div>
+            </div>
+
+            <!-- Group action buttons -->
+            <div id="group-quick-actions" class="flex items-center space-x-2 text-[11px]">
+              <button onclick="openCsvMappingModal()" class="px-2.5 py-1 bg-white text-emerald-700 hover:bg-emerald-50 rounded-lg border border-emerald-200 flex items-center space-x-1 font-medium transition">
+                <i data-lucide="file-up" class="w-3 h-3"></i>
+                <span>Upload CSV &amp; Map</span>
+              </button>
+            </div>
+
+            <!-- Multiple mode helper quick buttons -->
+            <div id="multiple-quick-actions" class="hidden flex items-center space-x-1.5 text-[11px]">
+              <span class="text-slate-400">Quick Select:</span>
+              <button onclick="quickSelectContacts(10)" class="px-2 py-0.5 bg-white text-[#2a94f4] hover:bg-blue-50 rounded border border-slate-200">10</button>
+              <button onclick="quickSelectContacts(25)" class="px-2 py-0.5 bg-white text-[#2a94f4] hover:bg-blue-50 rounded border border-slate-200">25</button>
+              <button onclick="quickSelectContacts(50)" class="px-2 py-0.5 bg-white text-[#2a94f4] hover:bg-blue-50 rounded border border-slate-200">50</button>
+            </div>
+          </div>
+
+          <!-- Group Mode Selector (Primary) -->
+          <div id="receiver-group-box">
+            <div class="flex flex-wrap items-center gap-2">
+              <div class="flex-1 min-w-[220px]">
+                <select id="compose-group-select" onchange="onGroupSelected(this.value)" class="w-full text-xs font-medium bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-800 focus:outline-none focus:border-[#2a94f4]">
+                  <!-- Dynamically populated from /api/groups -->
+                </select>
+              </div>
+              <div id="compose-group-meta" class="text-[11px] text-slate-500 flex items-center space-x-2 bg-white px-2.5 py-1.5 rounded-lg border border-slate-200/80">
+                <span class="font-semibold text-[#2a94f4]" id="group-meta-count">0 contacts</span>
+                <span class="text-slate-300">&bull;</span>
+                <span id="group-meta-last-sent">Last sent: Never</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Single Mode Inputs -->
+          <div id="receiver-single-box" class="hidden grid grid-cols-1 md:grid-cols-3 gap-2">
+            <input type="email" id="single-to-email" placeholder="Recipient Email (e.g. client@example.com)" class="w-full text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-[#2a94f4]">
+            <input type="text" id="single-to-name" placeholder="First Name (optional)" class="w-full text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-[#2a94f4]">
+            <input type="text" id="single-to-company" placeholder="Company Name (optional)" class="w-full text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-[#2a94f4]">
+          </div>
+
+          <!-- Multiple Mode Inputs (10 - 50) -->
+          <div id="receiver-multiple-box" class="hidden space-y-1.5">
+            <div class="flex items-center justify-between text-[11px] text-slate-500">
+              <span>Paste email list (one per line or comma-separated):</span>
+              <span id="multiple-count-badge" class="font-semibold text-[#2a94f4] bg-blue-50 px-2 py-0.5 rounded border border-blue-100">0 recipients</span>
+            </div>
+            <textarea id="multiple-to-textarea" rows="2" placeholder="shailendrasinghdeo369@gmail.com, john@example.com&#10;sarah@cleaningco.com" class="w-full text-xs bg-white border border-slate-200 rounded-lg p-2 focus:outline-none focus:border-[#2a94f4] font-mono"></textarea>
+          </div>
+        </div>
+
+        <!-- Subject Field & Inline Merge Tag Insertion -->
+        <div class="px-4 py-2 flex flex-wrap items-center gap-2">
+          <label class="w-20 text-[11px] font-semibold uppercase tracking-wider text-slate-400">Subject</label>
+          <input type="text" id="compose-subject" placeholder="Hi {first_name}, can we connect?" class="flex-1 min-w-[200px] text-sm font-medium bg-transparent border-0 px-1 py-0.5 text-slate-900 placeholder-slate-400 focus:outline-none">
+          <!-- Personalization tags inline -->
+          <div class="flex items-center space-x-1 text-[10px] text-slate-400">
+            <button onclick="insertTag('subject', '{first_name}')" class="badge-tag bg-slate-100 hover:bg-blue-50 hover:text-[#2a94f4] text-slate-600 px-1.5 py-0.5 rounded border border-slate-200/80 transition">{first_name}</button>
+            <button onclick="insertTag('subject', '{company_name}')" class="badge-tag bg-slate-100 hover:bg-blue-50 hover:text-[#2a94f4] text-slate-600 px-1.5 py-0.5 rounded border border-slate-200/80 transition">{company_name}</button>
+            <button onclick="insertTag('subject', '{job_title}')" class="badge-tag bg-slate-100 hover:bg-blue-50 hover:text-[#2a94f4] text-slate-600 px-1.5 py-0.5 rounded border border-slate-200/80 transition">{job_title}</button>
+            <button onclick="insertTag('subject', '{website}')" class="badge-tag bg-slate-100 hover:bg-blue-50 hover:text-[#2a94f4] text-slate-600 px-1.5 py-0.5 rounded border border-slate-200/80 transition">{website}</button>
+          </div>
+        </div>
+
+        <!-- Minimal Formatting Toolbar -->
+        <div class="bg-slate-50/70 px-4 py-1 flex flex-wrap items-center justify-between text-xs gap-2">
+          <div class="flex items-center space-x-0.5">
+            <button onclick="formatDoc('bold')" title="Bold" class="p-1.5 hover:bg-white hover:shadow-2xs rounded text-slate-600 transition"><i data-lucide="bold" class="w-3.5 h-3.5"></i></button>
+            <button onclick="formatDoc('italic')" title="Italic" class="p-1.5 hover:bg-white hover:shadow-2xs rounded text-slate-600 transition"><i data-lucide="italic" class="w-3.5 h-3.5"></i></button>
+            <button onclick="formatDoc('underline')" title="Underline" class="p-1.5 hover:bg-white hover:shadow-2xs rounded text-slate-600 transition"><i data-lucide="underline" class="w-3.5 h-3.5"></i></button>
+            <div class="h-3.5 w-px bg-slate-200 mx-1"></div>
+            <button onclick="formatDoc('insertUnorderedList')" title="Bullet List" class="p-1.5 hover:bg-white hover:shadow-2xs rounded text-slate-600 transition"><i data-lucide="list" class="w-3.5 h-3.5"></i></button>
+            <button onclick="formatDoc('insertOrderedList')" title="Numbered List" class="p-1.5 hover:bg-white hover:shadow-2xs rounded text-slate-600 transition"><i data-lucide="list-ordered" class="w-3.5 h-3.5"></i></button>
+            <div class="h-3.5 w-px bg-slate-200 mx-1"></div>
+            <button onclick="insertLinkPrompt()" title="Insert Link" class="p-1.5 hover:bg-white hover:shadow-2xs rounded text-slate-600 transition"><i data-lucide="link" class="w-3.5 h-3.5"></i></button>
+            <button onclick="formatDoc('removeFormat')" title="Clear Formatting" class="p-1.5 hover:bg-white hover:shadow-2xs rounded text-slate-600 transition"><i data-lucide="remove-formatting" class="w-3.5 h-3.5"></i></button>
+          </div>
+
+          <!-- Body merge placeholders -->
+          <div class="flex items-center space-x-1 text-[10px] text-slate-400">
+            <span class="mr-0.5">Merge:</span>
+            <button onclick="insertTag('body', '{first_name}')" class="badge-tag bg-white hover:bg-blue-50 hover:text-[#2a94f4] text-slate-600 px-1.5 py-0.5 rounded border border-slate-200/80 transition">{first_name}</button>
+            <button onclick="insertTag('body', '{company_name}')" class="badge-tag bg-white hover:bg-blue-50 hover:text-[#2a94f4] text-slate-600 px-1.5 py-0.5 rounded border border-slate-200/80 transition">{company_name}</button>
+            <button onclick="insertTag('body', '{job_title}')" class="badge-tag bg-white hover:bg-blue-50 hover:text-[#2a94f4] text-slate-600 px-1.5 py-0.5 rounded border border-slate-200/80 transition">{job_title}</button>
+            <button onclick="insertTag('body', '{website}')" class="badge-tag bg-white hover:bg-blue-50 hover:text-[#2a94f4] text-slate-600 px-1.5 py-0.5 rounded border border-slate-200/80 transition">{website}</button>
+          </div>
+        </div>
+
+        <!-- Email Body Area -->
+        <div class="px-4 py-3">
+          <textarea id="compose-body" rows="8" class="w-full text-[13px] leading-relaxed font-sans text-slate-800 border-0 focus:outline-none resize-y" placeholder="Type your personalized email message here..."></textarea>
+        </div>
+
+        <!-- Compact Signature Section -->
+        <div class="bg-slate-50/50 px-4 py-2.5">
+          <div class="flex items-center justify-between mb-1">
+            <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Signature</span>
+            <span class="text-[10px] text-slate-400">Appended automatically</span>
+          </div>
+          <textarea id="compose-signature" rows="6" class="w-full text-xs leading-relaxed font-sans text-slate-700 bg-white border border-slate-200/90 rounded-lg px-2.5 py-2 focus:outline-none focus:border-[#2a94f4] resize-y">Best Regards,
+
+Harshit
+Technical Consultant
+Profilent</textarea>
+        </div>
+
+      </div>
+
+      <!-- INLINE VALIDATOR RESULTS PANEL (Shows when Validating) -->
+      <div id="compose-validation-results" class="hidden bg-white rounded-lg shadow-sm border border-gray-200 p-4 space-y-3">
+        <div class="flex items-center justify-between border-b pb-3">
+          <div class="flex items-center space-x-2">
+            <i data-lucide="shield-check" class="w-5 h-5 text-emerald-600"></i>
+            <h3 class="text-sm font-bold text-gray-800">Email Validator Verification Results</h3>
+          </div>
+          <div class="flex items-center space-x-2 text-xs">
+            <span class="bg-emerald-100 text-emerald-800 px-2.5 py-0.5 rounded-full font-semibold" id="val-pill-valid">0 Valid</span>
+            <span class="bg-rose-100 text-rose-800 px-2.5 py-0.5 rounded-full font-semibold" id="val-pill-invalid">0 Invalid</span>
+            <button onclick="downloadValidationCSV()" class="px-3 py-1 bg-gray-100 hover:bg-gray-200 text-gray-700 font-medium rounded text-xs flex items-center space-x-1 border">
+              <i data-lucide="download" class="w-3.5 h-3.5"></i>
+              <span>Download Report</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Validated table list -->
+        <div class="max-h-60 overflow-y-auto border rounded text-xs">
+          <table class="min-w-full divide-y divide-gray-200" id="table-inline-validation">
+            <thead class="bg-gray-50">
+              <tr>
+                <th class="px-3 py-2 text-left font-semibold text-gray-600">Email</th>
+                <th class="px-3 py-2 text-left font-semibold text-gray-600">Validation Status</th>
+                <th class="px-3 py-2 text-left font-semibold text-gray-600">MX Mail Servers / Details</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-gray-200 bg-white" id="tbody-inline-validation">
+              <!-- populated dynamically -->
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Validation Action Buttons -->
+        <div class="flex items-center justify-end space-x-3 pt-2">
+          <button onclick="closeValidationPanel()" class="px-3 py-1.5 text-xs text-gray-600 hover:text-gray-900">Dismiss</button>
+          <button onclick="proceedSendValidatedOnly()" class="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-medium rounded text-xs shadow flex items-center space-x-1.5">
+            <i data-lucide="send" class="w-4 h-4"></i>
+            <span id="btn-text-send-validated">Sent the Validated Mail (0)</span>
+          </button>
+        </div>
+      </div>
+
+        </div>
+      </div>
+    </div>
+
+    <!-- ================================================== -->
+    <!-- TAB 2: DASHBOARD MAILMERGE (Sessions Table)        -->
+    <!-- ================================================== -->
+    <div id="tab-content-dashboard" class="tab-view hidden w-full space-y-4">
+
+      <!-- Sessions Table Card (Drawing Right side) -->
+      <div class="bg-white rounded-2xl border border-gray-200 overflow-hidden">
+        <div class="p-4 border-b border-gray-200 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="text-base font-bold text-gray-800">Dashboard MailMerge Sessions</h2>
+            <p class="text-xs text-gray-500">Every mass mail run is saved as a group session with audit logs.</p>
+          </div>
+          <div class="flex items-center space-x-2">
+            <button onclick="loadDashboardData()" class="px-3.5 py-1.5 bg-gray-100 hover:bg-gray-200 rounded-full text-xs font-medium text-gray-700 flex items-center space-x-1">
+              <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+              <span>Refresh</span>
+            </button>
+            <button onclick="switchTab('compose')" class="px-4 py-1.5 bg-[#2a94f4] hover:bg-[#1b82e2] text-white rounded-full text-xs font-medium flex items-center space-x-1">
+              <i data-lucide="plus" class="w-3.5 h-3.5"></i>
+              <span>New Mailmerge</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Sessions List Table -->
+        <div class="overflow-x-auto">
+          <table class="min-w-full divide-y divide-gray-200 text-xs">
+            <thead class="bg-gray-50">
+              <tr>
+                <th class="px-4 py-3 text-left font-semibold text-gray-600">Session ID & Date</th>
+                <th class="px-4 py-3 text-left font-semibold text-gray-600">Group / Campaign</th>
+                <th class="px-4 py-3 text-left font-semibold text-gray-600">Sender Account</th>
+                <th class="px-4 py-3 text-center font-semibold text-gray-600">Recipients</th>
+                <th class="px-4 py-3 text-center font-semibold text-gray-600">Sent / Failed</th>
+                <th class="px-4 py-3 text-center font-semibold text-gray-600">Status</th>
+                <th class="px-4 py-3 text-right font-semibold text-gray-600">Actions & Follow-up</th>
+              </tr>
+            </thead>
+            <tbody id="sessions-table-body" class="divide-y divide-gray-200 bg-white">
+              <!-- Dynamically populated -->
+              <tr>
+                <td colspan="7" class="px-4 py-8 text-center text-gray-500">
+                  <div class="flex flex-col items-center justify-center space-y-2">
+                    <i data-lucide="inbox" class="w-8 h-8 text-gray-300"></i>
+                    <span>No mailmerge sessions recorded yet. Start a session from the Campaign tab!</span>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Scheduled Queue Table Card -->
+      <div class="bg-white rounded-2xl border border-gray-200 overflow-hidden">
+        <div class="p-4 border-b border-gray-200 flex items-center justify-between">
+          <div class="flex items-center space-x-2">
+            <i data-lucide="calendar-clock" class="w-4 h-4 text-purple-600"></i>
+            <div>
+              <h3 class="text-sm font-bold text-gray-800">Scheduled Dispatch Queue</h3>
+              <p class="text-[11px] text-gray-500">Upcoming automated sending jobs with target timezones</p>
+            </div>
+          </div>
+          <button onclick="loadScheduledJobs()" class="text-xs text-purple-600 hover:underline flex items-center space-x-1">
+            <i data-lucide="refresh-cw" class="w-3 h-3"></i>
+            <span>Refresh Queue</span>
+          </button>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="min-w-full divide-y divide-gray-200 text-xs">
+            <thead class="bg-gray-50">
+              <tr>
+                <th class="px-4 py-2.5 text-left font-semibold text-gray-600">Job ID</th>
+                <th class="px-4 py-2.5 text-left font-semibold text-gray-600">Target Group / Name</th>
+                <th class="px-4 py-2.5 text-left font-semibold text-gray-600">Scheduled Time & Timezone</th>
+                <th class="px-4 py-2.5 text-center font-semibold text-gray-600">Recipients</th>
+                <th class="px-4 py-2.5 text-center font-semibold text-gray-600">Status</th>
+                <th class="px-4 py-2.5 text-right font-semibold text-gray-600">Action</th>
+              </tr>
+            </thead>
+            <tbody id="scheduled-table-body" class="divide-y divide-gray-200 bg-white">
+              <tr>
+                <td colspan="6" class="px-4 py-4 text-center text-gray-400">No scheduled sending jobs currently queued.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+    </div>
+
+    <!-- ================================================== -->
+    <!-- TAB 6: MASTER DASHBOARD (All Project Information)  -->
+    <!-- ================================================== -->
+    <div id="tab-content-master" class="tab-view hidden w-full">
+      <div class="flex flex-col lg:flex-row gap-5 items-start">
+
+        <!-- MASTER DASHBOARD SIDEBAR (Fixed/Sticky Metrics Sidebar) -->
+        <aside class="w-full lg:w-64 flex-shrink-0 space-y-2.5 lg:sticky lg:top-0 lg:max-h-[calc(100vh-5.5rem)] lg:overflow-y-auto lg:pr-1">
+          <div class="px-1 text-[10px] font-bold uppercase tracking-wider text-gray-400">Overview Metrics</div>
+
+          <div class="bg-white p-3.5 rounded-2xl border border-gray-200">
+            <div class="flex items-center justify-between text-gray-500">
+              <span class="text-xs font-semibold">Total Sessions</span>
+              <i data-lucide="layers" class="w-4 h-4 text-[#2a94f4]"></i>
+            </div>
+            <div class="text-2xl font-bold text-gray-800 mt-0.5" id="master-overview-sessions">0</div>
+            <p class="text-[10px] text-gray-400">Saved group sessions</p>
+          </div>
+
+          <div class="bg-white p-3.5 rounded-2xl border border-gray-200">
+            <div class="flex items-center justify-between text-gray-500">
+              <span class="text-xs font-semibold">Total Emails Sent</span>
+              <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-600"></i>
+            </div>
+            <div class="text-2xl font-bold text-emerald-600 mt-0.5" id="master-overview-sent">0</div>
+            <p class="text-[10px] text-gray-400">Delivered via SMTP</p>
+          </div>
+
+          <div class="bg-white p-3.5 rounded-2xl border border-gray-200">
+            <div class="flex items-center justify-between text-gray-500">
+              <span class="text-xs font-semibold">Success Rate</span>
+              <i data-lucide="trending-up" class="w-4 h-4 text-[#2a94f4]"></i>
+            </div>
+            <div class="text-2xl font-bold text-[#2a94f4] mt-0.5" id="master-overview-rate">100%</div>
+            <p class="text-[10px] text-gray-400">Confirmed acceptance</p>
+          </div>
+
+          <div class="bg-white p-3.5 rounded-2xl border border-gray-200">
+            <div class="flex items-center justify-between text-gray-500">
+              <span class="text-xs font-semibold">Daily Quota</span>
+              <i data-lucide="gauge" class="w-4 h-4 text-gray-600"></i>
+            </div>
+            <div class="text-2xl font-bold text-gray-800 mt-0.5" id="master-overview-quota">0 / 200</div>
+            <p class="text-[10px] text-gray-400">Active sender limit</p>
+          </div>
+
+          <div class="px-1 pt-2 text-[10px] font-bold uppercase tracking-wider text-gray-400">Project Summary</div>
+
+          <div class="grid grid-cols-2 lg:grid-cols-1 gap-2.5">
+            <div class="bg-white p-3 rounded-2xl border border-gray-200">
+              <div class="text-[11px] font-semibold text-gray-500">Campaigns</div>
+              <div class="text-lg font-bold text-gray-800" id="master-sessions-count">0</div>
+              <p class="text-[10px] text-gray-400" id="master-delivery-rate">100% delivery</p>
+            </div>
+            <div class="bg-white p-3 rounded-2xl border border-gray-200">
+              <div class="text-[11px] font-semibold text-gray-500">Senders &amp; Quota</div>
+              <div class="text-lg font-bold text-[#2a94f4]" id="master-senders-count">0</div>
+              <p class="text-[10px] text-gray-400" id="master-daily-quota">0 / 200 today</p>
+            </div>
+            <div class="bg-white p-3 rounded-2xl border border-gray-200">
+              <div class="text-[11px] font-semibold text-gray-500">Groups &amp; Contacts</div>
+              <div class="text-lg font-bold text-[#2a94f4]" id="master-groups-count">0</div>
+              <p class="text-[10px] text-gray-400" id="master-contacts-total">0 contacts</p>
+            </div>
+            <div class="bg-white p-3 rounded-2xl border border-gray-200">
+              <div class="text-[11px] font-semibold text-gray-500">Validated Saved</div>
+              <div class="text-lg font-bold text-emerald-600" id="master-validated-count">0</div>
+              <p class="text-[10px] text-gray-400">Verified in DB</p>
+            </div>
+            <div class="bg-white p-3 rounded-2xl border border-gray-200">
+              <div class="text-[11px] font-semibold text-gray-500">Invalid Emails</div>
+              <div class="text-lg font-bold text-amber-600" id="master-invalid-count">0</div>
+              <p class="text-[10px] text-gray-400">Removed from groups</p>
+            </div>
+            <div class="bg-white p-3 rounded-2xl border border-gray-200 col-span-2 lg:col-span-1">
+              <div class="text-[11px] font-semibold text-gray-500">Bounced Mails</div>
+              <div class="text-lg font-bold text-rose-600" id="master-bounced-count">0</div>
+              <p class="text-[10px] text-gray-400">Suppressed permanently</p>
+            </div>
+          </div>
+          <span class="hidden" id="master-sent-count">0</span>
+        </aside>
+
+        <!-- MASTER DASHBOARD MAIN TABLES -->
+        <div class="flex-1 min-w-0 w-full space-y-4">
+          <!-- Top System Status & Sub-Dashboard Nav Bar -->
+          <div class="bg-white p-4 rounded-2xl border border-gray-200 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 class="text-base font-bold text-gray-800">Master Dashboard (Complete Project Overview)</h2>
+                <p class="text-xs text-gray-500">All project details, campaigns, senders, contact CSVs, MailMerge logs, validated &amp; bounced records in one place.</p>
+              </div>
+              <div class="flex flex-wrap items-center gap-2 text-xs">
+                <button onclick="loadMasterDashboard()" class="px-3.5 py-1.5 bg-[#2a94f4] hover:bg-[#1b82e2] text-white rounded-full text-xs font-semibold flex items-center space-x-1">
+                  <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+                  <span>Refresh All</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Master Sub-Dashboard Tabs -->
+            <div class="flex flex-wrap items-center gap-1.5 pt-2 border-t border-gray-100">
+              <button onclick="switchMasterSubTab('overview')" id="master-sub-btn-overview" class="master-sub-btn px-3.5 py-1.5 rounded-full text-xs font-semibold bg-[#2a94f4] text-white flex items-center space-x-1.5 transition">
+                <i data-lucide="shield-alert" class="w-3.5 h-3.5"></i>
+                <span>Project Overview &amp; Details</span>
+              </button>
+              <button onclick="switchMasterSubTab('contacts')" id="master-sub-btn-contacts" class="master-sub-btn px-3.5 py-1.5 rounded-full text-xs font-medium bg-gray-100 text-gray-700 hover:bg-gray-200 flex items-center space-x-1.5 transition">
+                <i data-lucide="contact-round" class="w-3.5 h-3.5"></i>
+                <span>Contacts CSV</span>
+              </button>
+              <button onclick="switchMasterSubTab('invalid')" id="master-sub-btn-invalid" class="master-sub-btn px-3.5 py-1.5 rounded-full text-xs font-medium bg-gray-100 text-gray-700 hover:bg-gray-200 flex items-center space-x-1.5 transition">
+                <i data-lucide="alert-triangle" class="w-3.5 h-3.5 text-amber-600"></i>
+                <span>Invalid Emails</span>
+              </button>
+              <button onclick="switchMasterSubTab('bounced')" id="master-sub-btn-bounced" class="master-sub-btn px-3.5 py-1.5 rounded-full text-xs font-medium bg-gray-100 text-gray-700 hover:bg-gray-200 flex items-center space-x-1.5 transition">
+                <i data-lucide="ban" class="w-3.5 h-3.5 text-rose-600"></i>
+                <span>Bounced Emails</span>
+              </button>
+              <button onclick="switchMasterSubTab('validated')" id="master-sub-btn-validated" class="master-sub-btn px-3.5 py-1.5 rounded-full text-xs font-medium bg-gray-100 text-gray-700 hover:bg-gray-200 flex items-center space-x-1.5 transition">
+                <i data-lucide="check-circle-2" class="w-3.5 h-3.5 text-emerald-600"></i>
+                <span>Validated Emails</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- MASTER SUB-TAB 1: PROJECT OVERVIEW & DETAILS -->
+          <div id="master-sub-overview" class="space-y-4">
+
+      <!-- Senders & Contact Groups Side-by-Side -->
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <!-- All Senders Table -->
+        <div class="bg-white rounded-2xl border border-gray-200 overflow-hidden">
+          <div class="p-3.5 border-b border-gray-200 flex items-center justify-between">
+            <h3 class="text-sm font-bold text-gray-800">All Sender Accounts</h3>
+            <button onclick="switchTab('compose')" class="text-xs text-[#2a94f4] hover:underline">Manage Senders</button>
+          </div>
+          <div class="overflow-x-auto max-h-60">
+            <table class="min-w-full divide-y divide-gray-200 text-xs">
+              <thead class="bg-gray-50 sticky top-0">
+                <tr>
+                  <th class="px-3 py-2 text-left font-semibold text-gray-600">Sender</th>
+                  <th class="px-3 py-2 text-left font-semibold text-gray-600">SMTP</th>
+                  <th class="px-3 py-2 text-center font-semibold text-gray-600">Today / Limit</th>
+                  <th class="px-3 py-2 text-center font-semibold text-gray-600">Status</th>
+                </tr>
+              </thead>
+              <tbody id="master-senders-table-body" class="divide-y divide-gray-200 bg-white"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- All Contact Groups Table -->
+        <div class="bg-white rounded-2xl border border-gray-200 overflow-hidden">
+          <div class="p-3.5 border-b border-gray-200 flex items-center justify-between">
+            <h3 class="text-sm font-bold text-gray-800">All Contact Groups</h3>
+            <button onclick="switchTab('contacts')" class="text-xs text-[#2a94f4] hover:underline">Manage Groups</button>
+          </div>
+          <div class="overflow-x-auto max-h-60">
+            <table class="min-w-full divide-y divide-gray-200 text-xs">
+              <thead class="bg-gray-50 sticky top-0">
+                <tr>
+                  <th class="px-3 py-2 text-left font-semibold text-gray-600">Group Name</th>
+                  <th class="px-3 py-2 text-center font-semibold text-gray-600">Contacts</th>
+                  <th class="px-3 py-2 text-left font-semibold text-gray-600">Last Sent</th>
+                  <th class="px-3 py-2 text-right font-semibold text-gray-600">Action</th>
+                </tr>
+              </thead>
+              <tbody id="master-groups-table-body" class="divide-y divide-gray-200 bg-white"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- Campaigns / Sessions & Scheduled Jobs (At Bottom) -->
+      <div class="bg-white rounded-2xl border border-gray-200 overflow-hidden">
+        <div class="p-3.5 border-b border-gray-200 flex items-center justify-between">
+          <h3 class="text-sm font-bold text-gray-800">All Campaigns / Mailmerge Sessions &amp; Scheduled Queue</h3>
+          <span id="master-scheduled-badge" class="bg-blue-50 text-[#2a94f4] px-2.5 py-0.5 rounded-full text-xs font-semibold">0 Scheduled</span>
+        </div>
+        <div class="overflow-x-auto max-h-64">
+          <table class="min-w-full divide-y divide-gray-200 text-xs">
+            <thead class="bg-gray-50 sticky top-0">
+              <tr>
+                <th class="px-3 py-2 text-left font-semibold text-gray-600">Session / Job</th>
+                <th class="px-3 py-2 text-left font-semibold text-gray-600">Campaign / Group</th>
+                <th class="px-3 py-2 text-left font-semibold text-gray-600">Sender</th>
+                <th class="px-3 py-2 text-center font-semibold text-gray-600">Sent / Total</th>
+                <th class="px-3 py-2 text-center font-semibold text-gray-600">Status</th>
+                <th class="px-3 py-2 text-right font-semibold text-gray-600">Date</th>
+              </tr>
+            </thead>
+            <tbody id="master-sessions-table-body" class="divide-y divide-gray-200 bg-white"></tbody>
+          </table>
+        </div>
+      </div>
+          </div> <!-- /#master-sub-overview -->
+
+          <!-- MASTER SUB-TAB 2: EMBEDDED CONTACTS CSV -->
+          <div id="master-sub-contacts" class="hidden"></div>
+
+          <!-- MASTER SUB-TAB 3: INVALID EMAILS (SEPARATE SECTION) -->
+          <div id="master-sub-invalid" class="hidden">
+            <div class="bg-white rounded-2xl border border-gray-200 overflow-hidden">
+              <div class="p-4 border-b border-gray-200 flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center space-x-2">
+                  <i data-lucide="alert-triangle" class="w-4 h-4 text-amber-600"></i>
+                  <div>
+                    <h3 class="text-sm font-bold text-gray-800">Invalid Emails (Removed from Groups)</h3>
+                    <p class="text-[11px] text-gray-500">Filtered out by the Email Validator and saved here.</p>
+                  </div>
+                </div>
+                <span id="badge-invalid-count" class="bg-amber-100 text-amber-800 px-2.5 py-0.5 rounded-full text-xs font-semibold">0 Invalid</span>
+              </div>
+              <div class="overflow-x-auto max-h-[65vh]">
+                <table class="min-w-full divide-y divide-gray-200 text-xs">
+                  <thead class="bg-gray-50 sticky top-0">
+                    <tr>
+                      <th class="px-4 py-2 text-left font-semibold text-gray-600">Email Address</th>
+                      <th class="px-4 py-2 text-left font-semibold text-gray-600">Source / Campaign</th>
+                      <th class="px-4 py-2 text-left font-semibold text-gray-600">Reason</th>
+                      <th class="px-4 py-2 text-right font-semibold text-gray-600">Recorded At</th>
+                    </tr>
+                  </thead>
+                  <tbody id="master-invalid-table-body" class="divide-y divide-gray-200 bg-white"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- MASTER SUB-TAB 4: BOUNCED EMAILS (SEPARATE SECTION) -->
+          <div id="master-sub-bounced" class="hidden">
+            <div class="bg-white rounded-2xl border border-gray-200 overflow-hidden">
+              <div class="p-4 border-b border-gray-200 flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center space-x-2">
+                  <i data-lucide="ban" class="w-4 h-4 text-rose-600"></i>
+                  <div>
+                    <h3 class="text-sm font-bold text-gray-800">Bounced Emails (Suppressed &amp; Never Sent Again)</h3>
+                    <p class="text-[11px] text-gray-500">SMTP-rejected or bounced addresses permanently blocked from future campaigns.</p>
+                  </div>
+                </div>
+                <span id="badge-bounced-count" class="bg-rose-100 text-rose-800 px-2.5 py-0.5 rounded-full text-xs font-semibold">0 Bounced</span>
+              </div>
+              <div class="overflow-x-auto max-h-[65vh]">
+                <table class="min-w-full divide-y divide-gray-200 text-xs">
+                  <thead class="bg-gray-50 sticky top-0">
+                    <tr>
+                      <th class="px-4 py-2 text-left font-semibold text-gray-600">Email Address</th>
+                      <th class="px-4 py-2 text-left font-semibold text-gray-600">Bounce Reason</th>
+                      <th class="px-4 py-2 text-right font-semibold text-gray-600">Bounced At</th>
+                    </tr>
+                  </thead>
+                  <tbody id="master-bounced-table-body" class="divide-y divide-gray-200 bg-white"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- MASTER SUB-TAB 5: VALIDATED EMAILS IN DATABASE (SEPARATE SECTION) -->
+          <div id="master-sub-validated" class="hidden">
+            <div class="bg-white rounded-2xl border border-gray-200 overflow-hidden">
+              <div class="p-4 border-b border-gray-200 flex items-center space-x-2">
+                <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-600"></i>
+                <div>
+                  <h3 class="text-sm font-bold text-gray-800">Validated Emails in Database</h3>
+                  <p class="text-[11px] text-gray-500">Verified email addresses saved in MongoDB Atlas &amp; Validated Contact Groups</p>
+                </div>
+              </div>
+              <div class="overflow-x-auto max-h-[65vh]">
+                <table class="min-w-full divide-y divide-gray-200 text-xs">
+                  <thead class="bg-gray-50 sticky top-0">
+                    <tr>
+                      <th class="px-4 py-2 text-left font-semibold text-gray-600">Email Address</th>
+                      <th class="px-4 py-2 text-left font-semibold text-gray-600">Source / Campaign</th>
+                      <th class="px-4 py-2 text-left font-semibold text-gray-600">MX Mail Servers</th>
+                      <th class="px-4 py-2 text-right font-semibold text-gray-600">Validated At</th>
+                    </tr>
+                  </thead>
+                  <tbody id="master-validated-table-body" class="divide-y divide-gray-200 bg-white"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ================================================== -->
+    <!-- TAB 4: STANDALONE EMAIL VALIDATOR                  -->
+    <!-- ================================================== -->
+    <div id="tab-content-validator" class="tab-view hidden w-full space-y-4">
+      <div class="bg-white rounded-2xl border border-gray-200 p-6 space-y-4">
+        <div>
+          <h2 class="text-lg font-bold text-gray-800">Deep Email Validator</h2>
+          <p class="text-xs text-gray-500">Verifies RFC format syntax, disposable domain detection, and live DNS MX mail server records.</p>
+        </div>
+
+        <div>
+          <label class="block text-xs font-semibold text-gray-700 mb-1">Enter Emails to Validate (one per line or comma separated):</label>
+          <textarea id="standalone-val-textarea" rows="5" class="w-full text-xs font-mono border border-gray-300 rounded-xl p-3 focus:ring-1 focus:ring-[#2a94f4]" placeholder="user@gmail.com&#10;info@example.com&#10;test@invalid-non-existent-domain.xyz"></textarea>
+        </div>
+
+        <div class="flex items-center justify-between">
+          <label class="flex items-center space-x-2 text-xs text-gray-700 cursor-pointer">
+            <input type="checkbox" id="check-val-mx" checked class="rounded text-[#2a94f4]">
+            <span>Perform live DNS MX record lookup (verifies domain can receive mail)</span>
+          </label>
+          <div class="flex items-center space-x-2">
+            <button onclick="runStandaloneValidation()" id="btn-run-standalone-val" class="px-4 py-2 bg-[#2a94f4] hover:bg-[#1b82e2] text-white font-medium rounded-full text-xs flex items-center space-x-1.5 transition">
+              <i data-lucide="check-check" class="w-4 h-4"></i>
+              <span>Validate Emails</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Standalone Results -->
+        <div id="standalone-val-results" class="hidden space-y-3 pt-3 border-t">
+          <div class="flex items-center justify-between">
+            <div class="flex items-center space-x-2 text-xs">
+              <span class="font-bold text-gray-700">Results:</span>
+              <span class="bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded font-semibold" id="standalone-valid-pill">0 Valid</span>
+              <span class="bg-rose-100 text-rose-800 px-2 py-0.5 rounded font-semibold" id="standalone-invalid-pill">0 Invalid</span>
+            </div>
+            <button onclick="downloadStandaloneValCSV()" class="px-3 py-1 bg-gray-100 hover:bg-gray-200 border rounded text-xs text-gray-700 flex items-center space-x-1">
+              <i data-lucide="download" class="w-3.5 h-3.5"></i>
+              <span>Download CSV</span>
+            </button>
+          </div>
+
+          <div class="max-h-72 overflow-y-auto border rounded text-xs">
+            <table class="min-w-full divide-y divide-gray-200">
+              <thead class="bg-gray-50">
+                <tr>
+                  <th class="px-3 py-2 text-left font-semibold text-gray-600">Email Address</th>
+                  <th class="px-3 py-2 text-left font-semibold text-gray-600">Status</th>
+                  <th class="px-3 py-2 text-left font-semibold text-gray-600">Reason / MX Records</th>
+                </tr>
+              </thead>
+              <tbody id="tbody-standalone-val" class="divide-y divide-gray-200 bg-white"></tbody>
+            </table>
+          </div>
+        </div>
+
+      </div>
+    </div>
+
+    <!-- ================================================== -->
+    <!-- TAB 5: CONTACTS CSV LIBRARY & GROUPS               -->
+    <!-- ================================================== -->
+    <div id="tab-content-contacts" class="tab-view hidden w-full space-y-4">
+      
+      <!-- Contact Groups Section -->
+      <div class="bg-white rounded-2xl border border-gray-200 p-5 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
+          <div>
+            <h2 class="text-base font-bold text-gray-800">Contact Groups (Named Sessions)</h2>
+            <p class="text-xs text-gray-500">Organize contacts into named groups (e.g. Group 1, Group 2) for targeted and follow-up mailmerges.</p>
+          </div>
+          <div class="flex items-center space-x-2">
+            <button onclick="openCsvMappingModal()" class="px-4 py-2 bg-[#2a94f4] hover:bg-[#1b82e2] text-white rounded-full text-xs font-semibold flex items-center space-x-1.5 transition">
+              <i data-lucide="file-spreadsheet" class="w-4 h-4"></i>
+              <span>Upload CSV & Map Fields</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Groups Cards Grid -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3" id="contact-groups-container">
+          <!-- Populated dynamically from /api/groups -->
+        </div>
+      </div>
+
+      <!-- Contacts Table View -->
+      <div class="bg-white rounded-2xl border border-gray-200 overflow-hidden">
+        <div class="p-4 border-b flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 class="text-sm font-bold text-gray-800" id="contacts-table-title">Contacts in Selected Group</h3>
+            <p class="text-xs text-gray-500" id="contacts-table-subtitle">Showing contacts available for mass email dispatch.</p>
+          </div>
+          <div class="flex items-center space-x-2">
+            <button onclick="loadContactsIntoCompose()" class="px-4 py-2 bg-[#2a94f4] hover:bg-[#1b82e2] text-white rounded-full text-xs font-semibold flex items-center space-x-1.5 transition">
+              <i data-lucide="arrow-right-left" class="w-4 h-4"></i>
+              <span id="btn-insert-contacts-text">Load into Compose</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="overflow-x-auto max-h-[500px]">
+          <table class="min-w-full divide-y divide-gray-200 text-xs">
+            <thead class="bg-gray-50 sticky top-0">
+              <tr>
+                <th class="px-4 py-2.5 text-left w-10">
+                  <input type="checkbox" id="check-all-contacts" onchange="toggleSelectAllContacts(this)" class="rounded text-[#2a94f4]">
+                </th>
+                <th class="px-4 py-2.5 text-left font-semibold text-gray-600">Email</th>
+                <th class="px-4 py-2.5 text-left font-semibold text-gray-600">First Name</th>
+                <th class="px-4 py-2.5 text-left font-semibold text-gray-600">Last Name</th>
+                <th class="px-4 py-2.5 text-left font-semibold text-gray-600">Company</th>
+                <th class="px-4 py-2.5 text-left font-semibold text-gray-600">Job Title</th>
+                <th class="px-4 py-2.5 text-left font-semibold text-gray-600">Website</th>
+              </tr>
+            </thead>
+            <tbody id="contacts-table-body" class="divide-y divide-gray-200 bg-white"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+  </main>
+  </div>
+
+  <!-- ==================================================== -->
+  <!-- MODAL: ADD / UPDATE SENDER                           -->
+  <!-- ==================================================== -->
+  <div id="modal-sender" class="fixed inset-0 bg-black/50 z-50 hidden flex items-center justify-center p-4">
+    <div class="bg-white rounded-xl shadow-2xl max-w-lg w-full overflow-hidden border border-gray-200">
+      <div class="bg-[#2a94f4] text-white px-5 py-3 flex items-center justify-between">
+        <h3 class="font-bold text-sm" id="modal-sender-title">Add Sender Email</h3>
+        <button onclick="closeSenderModal()" class="text-white/80 hover:text-white"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+
+      <div class="p-5 space-y-3 text-xs">
+        <input type="hidden" id="sender-modal-id">
+
+        <div>
+          <label class="block font-semibold text-gray-700 mb-1">Email Address *</label>
+          <input type="email" id="sender-modal-email" placeholder="e.g. harshit@profilent.digital" class="w-full border rounded px-3 py-2 text-xs focus:ring-1 focus:ring-[#2a94f4]">
+        </div>
+
+        <div>
+          <label class="block font-semibold text-gray-700 mb-1">Display Name (e.g. Harshit)</label>
+          <input type="text" id="sender-modal-display" placeholder="Harshit" class="w-full border rounded px-3 py-2 text-xs focus:ring-1 focus:ring-[#2a94f4]">
+        </div>
+
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block font-semibold text-gray-700 mb-1">SMTP Server</label>
+            <input type="text" id="sender-modal-smtp-server" value="smtp.hostinger.com" class="w-full border rounded px-3 py-2 text-xs focus:ring-1 focus:ring-[#2a94f4]">
+          </div>
+          <div>
+            <label class="block font-semibold text-gray-700 mb-1">SMTP Port (465 SSL or 587)</label>
+            <input type="number" id="sender-modal-smtp-port" value="465" class="w-full border rounded px-3 py-2 text-xs focus:ring-1 focus:ring-[#2a94f4]">
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block font-semibold text-gray-700 mb-1">IMAP Server</label>
+            <input type="text" id="sender-modal-imap-server" value="imap.hostinger.com" class="w-full border rounded px-3 py-2 text-xs focus:ring-1 focus:ring-[#2a94f4]">
+          </div>
+          <div>
+            <label class="block font-semibold text-gray-700 mb-1">IMAP Port (993 SSL)</label>
+            <input type="number" id="sender-modal-imap-port" value="993" class="w-full border rounded px-3 py-2 text-xs focus:ring-1 focus:ring-[#2a94f4]">
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block font-semibold text-gray-700 mb-1">Sent Mailbox Folder</label>
+            <input type="text" id="sender-modal-sent-folder" value="INBOX.Sent" class="w-full border rounded px-3 py-2 text-xs focus:ring-1 focus:ring-[#2a94f4]">
+          </div>
+          <div>
+            <label class="block font-semibold text-gray-700 mb-1">Daily Sending Limit (Max)</label>
+            <input type="number" id="sender-modal-max" value="200" class="w-full border rounded px-3 py-2 text-xs focus:ring-1 focus:ring-[#2a94f4]">
+          </div>
+        </div>
+
+        <div>
+          <label class="block font-semibold text-gray-700 mb-1">Mailbox Password / App Password</label>
+          <input type="password" id="sender-modal-password" placeholder="Enter password (stored securely locally)" class="w-full border rounded px-3 py-2 text-xs focus:ring-1 focus:ring-[#2a94f4]">
+          <p class="text-[11px] text-gray-500 mt-0.5">Leave blank on edit to keep existing password.</p>
+        </div>
+
+        <div class="pt-2 flex items-center justify-between">
+          <button type="button" onclick="testModalSenderConnection()" class="px-3 py-1.5 bg-gray-100 hover:bg-gray-200 border rounded text-xs text-gray-700 flex items-center space-x-1">
+            <i data-lucide="plug" class="w-3.5 h-3.5"></i>
+            <span>Test SMTP Connection</span>
+          </button>
+          <div class="flex items-center space-x-2">
+            <button type="button" onclick="closeSenderModal()" class="px-3 py-1.5 text-gray-600 hover:text-gray-900 text-xs">Cancel</button>
+            <button type="button" onclick="saveSenderFromModal()" class="px-4 py-1.5 bg-[#2a94f4] hover:bg-[#1b82e2] text-white rounded text-xs font-semibold shadow">Save Sender</button>
+          </div>
+        </div>
+        <div id="sender-test-feedback" class="hidden text-xs p-2 rounded"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================================================== -->
+  <!-- MODAL: SESSION DETAILS & LOGS                        -->
+  <!-- ==================================================== -->
+  <div id="modal-session-detail" class="fixed inset-0 bg-black/50 z-50 hidden flex items-center justify-center p-4">
+    <div class="bg-white rounded-xl shadow-2xl max-w-4xl w-full max-h-[85vh] flex flex-col overflow-hidden border border-gray-200">
+      <div class="bg-gray-800 text-white px-5 py-3 flex items-center justify-between">
+        <div class="flex items-center space-x-2">
+          <i data-lucide="file-text" class="w-4 h-4 text-blue-400"></i>
+          <h3 class="font-bold text-sm" id="modal-session-title">Session Details</h3>
+        </div>
+        <button onclick="closeSessionDetailModal()" class="text-white/80 hover:text-white"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+
+      <div class="p-4 border-b bg-gray-50 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+        <div>
+          <span class="text-gray-500 block">Session ID:</span>
+          <span class="font-mono font-semibold" id="modal-session-id">-</span>
+        </div>
+        <div>
+          <span class="text-gray-500 block">Type:</span>
+          <span class="font-semibold uppercase" id="modal-session-type">-</span>
+        </div>
+        <div>
+          <span class="text-gray-500 block">Sender:</span>
+          <span class="font-semibold" id="modal-session-sender">-</span>
+        </div>
+        <div>
+          <span class="text-gray-500 block">Sent / Total:</span>
+          <span class="font-bold text-emerald-600" id="modal-session-counts">-</span>
+        </div>
+      </div>
+
+      <div class="flex-1 overflow-y-auto p-4">
+        <table class="min-w-full divide-y divide-gray-200 text-xs">
+          <thead class="bg-gray-50">
+            <tr>
+              <th class="px-3 py-2 text-left font-semibold text-gray-600">Recipient</th>
+              <th class="px-3 py-2 text-left font-semibold text-gray-600">Name / Company</th>
+              <th class="px-3 py-2 text-center font-semibold text-gray-600">Status</th>
+              <th class="px-3 py-2 text-left font-semibold text-gray-600">SMTP Response / Details</th>
+              <th class="px-3 py-2 text-right font-semibold text-gray-600">Time</th>
+            </tr>
+          </thead>
+          <tbody id="modal-session-logs-tbody" class="divide-y divide-gray-200 bg-white"></tbody>
+        </table>
+      </div>
+
+      <div class="bg-gray-50 px-5 py-3 border-t flex items-center justify-between">
+        <button onclick="downloadCurrentSessionCSV()" class="px-3 py-1.5 bg-gray-200 hover:bg-gray-300 rounded text-xs font-medium text-gray-700 flex items-center space-x-1.5">
+          <i data-lucide="download" class="w-3.5 h-3.5"></i>
+          <span>Download Session Log CSV</span>
+        </button>
+        <button onclick="closeSessionDetailModal()" class="px-4 py-1.5 bg-gray-600 hover:bg-gray-700 text-white rounded text-xs font-semibold">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================================================== -->
+  <!-- MODAL: LIVE SENDING PROGRESS OVERLAY                 -->
+  <!-- ==================================================== -->
+  <div id="modal-sending-progress" class="fixed inset-0 bg-black/60 z-50 hidden flex items-center justify-center p-4">
+    <div class="bg-white rounded-xl shadow-2xl max-w-md w-full overflow-hidden p-6 space-y-4">
+      <div class="flex items-center space-x-3">
+        <div class="w-10 h-10 rounded-full bg-blue-100 flex items-center justify-center text-[#2a94f4]">
+          <i data-lucide="send" class="w-5 h-5 sending-indicator"></i>
+        </div>
+        <div>
+          <h3 class="text-sm font-bold text-gray-800" id="send-progress-title">Dispatching Mass Emails</h3>
+          <p class="text-xs text-gray-500" id="send-progress-subtitle">Connecting to SMTP server...</p>
+        </div>
+      </div>
+
+      <!-- Progress bar -->
+      <div class="space-y-1">
+        <div class="flex justify-between text-xs text-gray-600">
+          <span>Progress</span>
+          <span id="send-progress-counter" class="font-semibold">0 / 0</span>
+        </div>
+        <div class="w-full bg-gray-200 rounded-full h-2.5 overflow-hidden">
+          <div id="send-progress-bar" class="bg-[#2a94f4] h-2.5 rounded-full transition-all duration-300" style="width: 0%"></div>
+        </div>
+      </div>
+
+      <!-- Live logs mini terminal -->
+      <div class="bg-gray-900 text-gray-200 rounded p-3 text-[11px] font-mono h-36 overflow-y-auto space-y-1" id="send-progress-logs">
+        <div class="text-gray-400">Job initiated...</div>
+      </div>
+
+      <div class="pt-2 flex items-center justify-end">
+        <button id="send-progress-close-btn" onclick="closeProgressModal()" class="hidden px-4 py-1.5 bg-[#2a94f4] text-white rounded text-xs font-medium">Done / View in Dashboard</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================================================== -->
+  <!-- MODAL: PREVIEW EMAIL                                 -->
+  <!-- ==================================================== -->
+  <div id="modal-preview" class="fixed inset-0 bg-black/50 z-50 hidden flex items-center justify-center p-4">
+    <div class="bg-white rounded-xl shadow-2xl max-w-2xl w-full max-h-[85vh] flex flex-col overflow-hidden border border-gray-200">
+      <div class="bg-[#2a94f4] text-white px-5 py-3 flex items-center justify-between">
+        <h3 class="font-bold text-sm">Personalized Preview</h3>
+        <button onclick="closePreviewModal()" class="text-white/80 hover:text-white"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+
+      <div class="p-4 border-b bg-gray-50 space-y-2 text-xs">
+        <div>
+          <span class="font-semibold text-gray-600">Sample Contact:</span>
+          <span class="text-gray-800 font-medium ml-2" id="preview-contact-tag">John Doe &bull; Partners Commercial Cleaning</span>
+        </div>
+        <div>
+          <span class="font-semibold text-gray-600">Subject:</span>
+          <span class="text-gray-900 font-bold ml-2" id="preview-rendered-subject">-</span>
+        </div>
+      </div>
+
+      <div class="flex-1 overflow-y-auto p-5 text-sm font-sans leading-relaxed text-gray-800" id="preview-rendered-body">
+        <!-- Rendered body -->
+      </div>
+
+      <div class="bg-gray-50 px-5 py-3 border-t flex justify-end">
+        <button onclick="closePreviewModal()" class="px-4 py-1.5 bg-gray-600 text-white rounded text-xs font-semibold">Close Preview</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================================================== -->
+  <!-- MODAL: NGROK PUBLIC TUNNEL SETTINGS                  -->
+  <!-- ==================================================== -->
+  <div id="modal-ngrok" class="fixed inset-0 bg-black/50 z-50 hidden flex items-center justify-center p-4">
+    <div class="bg-white rounded-xl shadow-2xl max-w-lg w-full overflow-hidden border border-gray-200 animate-fadeIn">
+      <div class="bg-gradient-to-r from-[#2a94f4] to-blue-700 text-white px-5 py-4 flex items-center justify-between">
+        <div class="flex items-center space-x-2">
+          <i data-lucide="globe" class="w-5 h-5 text-blue-200"></i>
+          <div>
+            <h3 class="font-bold text-sm">Ngrok Public Tunnel</h3>
+            <p class="text-[11px] text-blue-100">Expose your local console securely to the internet</p>
+          </div>
+        </div>
+        <button onclick="closeNgrokModal()" class="text-white/80 hover:text-white"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+
+      <div class="p-5 space-y-4 text-xs">
+        <!-- Tunnel Status Card -->
+        <div class="p-3.5 bg-gray-50 rounded-lg border border-gray-200 space-y-2">
+          <div class="flex items-center justify-between">
+            <span class="font-semibold text-gray-700">Live Tunnel Status</span>
+            <span id="ngrok-status-badge" class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-gray-200 text-gray-700 flex items-center space-x-1">
+              <span class="w-1.5 h-1.5 rounded-full bg-gray-500 mr-1"></span>
+              <span>Inactive</span>
+            </span>
+          </div>
+
+          <!-- Public URL Box -->
+          <div id="ngrok-url-box" class="hidden space-y-1.5 pt-1">
+            <label class="block text-[11px] font-semibold text-gray-500">Public Internet URL:</label>
+            <div class="flex items-center space-x-2">
+              <input type="text" id="ngrok-public-url-input" readonly class="flex-1 bg-white border border-emerald-300 rounded px-2.5 py-1.5 text-xs font-mono text-emerald-700 font-semibold select-all">
+              <button onclick="copyNgrokUrl()" class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-xs font-medium flex items-center space-x-1 shadow-2xs">
+                <i data-lucide="copy" class="w-3.5 h-3.5"></i>
+                <span id="btn-copy-ngrok-text">Copy</span>
+              </button>
+              <a id="ngrok-open-link" href="#" target="_blank" class="px-2.5 py-1.5 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded text-xs border flex items-center" title="Open in browser">
+                <i data-lucide="external-link" class="w-3.5 h-3.5"></i>
+              </a>
+            </div>
+            <p class="text-[10px] text-gray-400">Share this URL to access your Mass Mail Sender from any phone or device.</p>
+          </div>
+
+          <!-- Error Alert Box -->
+          <div id="ngrok-error-alert" class="hidden p-2.5 bg-rose-50 border border-rose-200 rounded text-rose-700 text-[11px]">
+            <span id="ngrok-error-text"></span>
+          </div>
+
+          <!-- Start / Stop Action Buttons -->
+          <div class="pt-2 flex items-center justify-end space-x-2">
+            <button id="btn-ngrok-stop" onclick="stopNgrokTunnelUI()" class="hidden px-4 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded text-xs font-medium shadow flex items-center space-x-1">
+              <i data-lucide="square" class="w-3.5 h-3.5"></i>
+              <span>Stop Tunnel</span>
+            </button>
+            <button id="btn-ngrok-start" onclick="startNgrokTunnelUI()" class="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-xs font-semibold shadow flex items-center space-x-1">
+              <i data-lucide="play" class="w-3.5 h-3.5"></i>
+              <span>Start Tunnel</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Configuration Settings -->
+        <div class="space-y-3 border-t pt-3">
+          <h4 class="font-bold text-gray-800 text-xs">Ngrok Configuration</h4>
+
+          <div>
+            <div class="flex items-center justify-between mb-1">
+              <label class="font-semibold text-gray-700">Ngrok Authtoken</label>
+              <a href="https://dashboard.ngrok.com/get-started/your-authtoken" target="_blank" class="text-[#2a94f4] hover:underline text-[11px] flex items-center space-x-0.5">
+                <span>Get free token</span>
+                <i data-lucide="external-link" class="w-2.5 h-2.5"></i>
+              </a>
+            </div>
+            <input type="password" id="ngrok-authtoken-input" placeholder="Paste your ngrok authtoken here" class="w-full border border-gray-300 rounded px-2.5 py-1.5 text-xs font-mono focus:ring-1 focus:ring-[#2a94f4]">
+            <p class="text-[10px] text-gray-500 mt-0.5">Required once by Ngrok for public tunnels. Saved securely locally.</p>
+          </div>
+
+          <div>
+            <label class="block font-semibold text-gray-700 mb-1">Custom Domain (Optional - for paid / static ngrok domains)</label>
+            <input type="text" id="ngrok-domain-input" placeholder="e.g. mail.yourdomain.ngrok-free.app" class="w-full border border-gray-300 rounded px-2.5 py-1.5 text-xs font-mono focus:ring-1 focus:ring-[#2a94f4]">
+          </div>
+
+          <div class="pt-1">
+            <label class="flex items-center space-x-2 cursor-pointer">
+              <input type="checkbox" id="ngrok-autostart-check" class="rounded text-[#2a94f4] focus:ring-[#2a94f4] w-4 h-4">
+              <span class="text-xs text-gray-700 font-medium">Automatically start Ngrok tunnel when server boots</span>
+            </label>
+          </div>
+
+          <div class="pt-2 flex justify-end">
+            <button onclick="saveNgrokConfigUI()" class="px-4 py-1.5 bg-[#2a94f4] hover:bg-[#1b82e2] text-white rounded text-xs font-semibold shadow">
+              Save Configuration
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================================================== -->
+  <!-- MODAL: CSV UPLOAD & FIELD MAPPING                    -->
+  <!-- ==================================================== -->
+  <div id="modal-csv-mapping" class="fixed inset-0 bg-black/60 z-50 hidden flex items-center justify-center p-4">
+    <div class="bg-white rounded-xl shadow-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden border border-gray-200">
+      <div class="bg-[#2a94f4] text-white px-5 py-3.5 flex items-center justify-between">
+        <div class="flex items-center space-x-2">
+          <i data-lucide="file-spreadsheet" class="w-5 h-5 text-blue-200"></i>
+          <div>
+            <h3 class="font-bold text-sm">Upload CSV & Map Contact Fields</h3>
+            <p class="text-[11px] text-blue-100">Map your CSV columns to Tool Fields & save as a named Group</p>
+          </div>
+        </div>
+        <button onclick="closeCsvMappingModal()" class="text-white/80 hover:text-white"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+
+      <div class="p-5 flex-1 overflow-y-auto space-y-4 text-xs">
+        <!-- Step 1: Select File & Group Name -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block font-semibold text-gray-700 mb-1">Group Name *</label>
+            <input type="text" id="mapping-group-name" placeholder="e.g. Group 1 or Cleaning Leads Q4" class="w-full border border-gray-300 rounded px-3 py-2 text-xs focus:ring-1 focus:ring-[#2a94f4]">
+            <p class="text-[10px] text-gray-500 mt-0.5">Contacts will be saved under this group name.</p>
+          </div>
+          <div>
+            <label class="block font-semibold text-gray-700 mb-1">Select CSV File *</label>
+            <input type="file" id="mapping-csv-file" accept=".csv" onchange="handleCsvFileSelected(this)" class="w-full border border-gray-300 rounded p-1.5 text-xs text-gray-600 bg-gray-50">
+            <p class="text-[10px] text-gray-500 mt-0.5" id="mapping-file-status">Select any contacts CSV file.</p>
+          </div>
+        </div>
+
+        <!-- Step 2: Field Mapping Area (Appears once CSV is selected) -->
+        <div id="mapping-fields-section" class="hidden space-y-3 border-t pt-3">
+          <div class="flex items-center justify-between">
+            <h4 class="font-bold text-gray-800 text-xs">Map CSV Columns to Tool Fields</h4>
+            <span class="text-[11px] text-[#2a94f4] bg-blue-50 px-2 py-0.5 rounded font-mono" id="mapping-rows-count">0 rows found</span>
+          </div>
+
+          <div class="border rounded-lg overflow-hidden">
+            <table class="min-w-full divide-y divide-gray-200 text-xs">
+              <thead class="bg-gray-50">
+                <tr>
+                  <th class="px-3 py-2 text-left font-semibold text-gray-600 w-1/3">Tool Field</th>
+                  <th class="px-3 py-2 text-left font-semibold text-gray-600">CSV Column in Your File</th>
+                  <th class="px-3 py-2 text-left font-semibold text-gray-400">Sample Detected Value</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-gray-200 bg-white" id="mapping-table-tbody">
+                <!-- Dynamically filled with mapping dropdowns -->
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Preview of Mapped Data -->
+          <div class="space-y-1">
+            <span class="font-semibold text-gray-700 block">Preview First 3 Mapped Contacts:</span>
+            <div class="border rounded p-2 bg-gray-50 font-mono text-[11px] max-h-28 overflow-y-auto" id="mapping-sample-preview">
+              Select columns above to preview.
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="bg-gray-50 px-5 py-3 border-t flex items-center justify-between">
+        <button onclick="closeCsvMappingModal()" class="px-3.5 py-1.5 text-gray-600 hover:text-gray-900 text-xs">Cancel</button>
+        <button onclick="saveMappedGroup()" id="btn-save-mapped-group" disabled class="px-5 py-1.5 bg-[#2a94f4] disabled:opacity-50 hover:bg-[#1b82e2] text-white rounded text-xs font-semibold shadow flex items-center space-x-1.5">
+          <i data-lucide="check" class="w-4 h-4"></i>
+          <span>Save as Contact Group</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================================================== -->
+  <!-- MODAL: FOLLOW-UP EMAIL DISPATCHER                    -->
+  <!-- ==================================================== -->
+  <div id="modal-follow-up" class="fixed inset-0 bg-black/60 z-50 hidden flex items-center justify-center p-4">
+    <div class="bg-white rounded-xl shadow-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden border border-gray-200">
+      <div class="bg-[#2a94f4] text-white px-5 py-3.5 flex items-center justify-between">
+        <div class="flex items-center space-x-2">
+          <i data-lucide="mail-reply" class="w-5 h-5 text-blue-200"></i>
+          <div>
+            <h3 class="font-bold text-sm">Send Follow-Up Email</h3>
+            <p class="text-[11px] text-blue-100" id="follow-up-subtitle">Follow up with contacts from previous session</p>
+          </div>
+        </div>
+        <button onclick="closeFollowUpModal()" class="text-white/80 hover:text-white"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+
+      <div class="p-5 flex-1 overflow-y-auto space-y-3.5 text-xs">
+        <input type="hidden" id="follow-up-parent-id">
+
+        <!-- Target Audience Filter -->
+        <div class="bg-blue-50/70 border border-blue-200 rounded-lg p-3 space-y-1.5">
+          <span class="font-semibold text-blue-900 block">Target Follow-Up Audience:</span>
+          <div class="flex items-center space-x-4">
+            <label class="flex items-center space-x-1.5 cursor-pointer">
+              <input type="radio" name="follow-up-audience" value="sent_only" checked class="text-[#2a94f4] focus:ring-[#2a94f4]">
+              <span class="text-gray-800 font-medium">Successfully Delivered Only (<span id="follow-up-delivered-count">0</span>)</span>
+            </label>
+            <label class="flex items-center space-x-1.5 cursor-pointer">
+              <input type="radio" name="follow-up-audience" value="all" class="text-[#2a94f4] focus:ring-[#2a94f4]">
+              <span class="text-gray-800">All Recipients in Session (<span id="follow-up-total-count">0</span>)</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Subject -->
+        <div>
+          <label class="block font-semibold text-gray-700 mb-1">Follow-Up Subject:</label>
+          <input type="text" id="follow-up-subject" placeholder="Re: Hi {first_name}, following up" class="w-full border border-gray-300 rounded px-2.5 py-1.5 text-xs focus:ring-1 focus:ring-[#2a94f4]">
+        </div>
+
+        <!-- Body -->
+        <div>
+          <label class="block font-semibold text-gray-700 mb-1">Follow-Up Message Body:</label>
+          <textarea id="follow-up-body" rows="6" class="w-full border border-gray-300 rounded p-2.5 text-xs font-sans focus:ring-1 focus:ring-[#2a94f4]" placeholder="Hi {first_name},&#10;&#10;I wanted to follow up on my previous note regarding {company_name}.&#10;&#10;Would you have 5-10 minutes this week for a brief conversation?"></textarea>
+        </div>
+
+        <!-- Gap & Scheduling Settings -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-gray-50 p-3 rounded border">
+          <div>
+            <label class="block font-semibold text-gray-700 mb-1">Gap Between Follow-Ups:</label>
+            <div class="flex items-center space-x-1">
+              <input type="number" id="follow-up-gap-val" value="2" min="1" max="3600" class="w-14 bg-white border border-gray-300 rounded px-2 py-1 text-center font-bold">
+              <select id="follow-up-gap-unit" class="bg-white border border-gray-300 rounded px-1.5 py-1 text-xs">
+                <option value="minutes" selected>Minutes</option>
+                <option value="seconds">Seconds</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label class="block font-semibold text-gray-700 mb-1">Dispatch Timing:</label>
+            <select id="follow-up-timing" onchange="toggleFollowUpSchedule(this.value)" class="w-full bg-white border border-gray-300 rounded px-2 py-1 text-xs font-medium">
+              <option value="now">⚡ Send Follow-Up Immediately</option>
+              <option value="schedule">⏰ Schedule with Timezone</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- Expandable Follow-Up Schedule Time & Timezone -->
+        <div id="follow-up-schedule-row" class="hidden grid grid-cols-1 sm:grid-cols-2 gap-3 bg-purple-50 p-3 rounded border border-purple-200">
+          <div>
+            <label class="block font-semibold text-purple-950 mb-1">Scheduled Date & Time:</label>
+            <input type="datetime-local" id="follow-up-schedule-time" class="w-full bg-white border border-purple-300 rounded px-2.5 py-1 text-xs font-mono">
+          </div>
+          <div>
+            <label class="block font-semibold text-purple-950 mb-1">Timezone:</label>
+            <select id="follow-up-schedule-timezone" class="w-full bg-white border border-purple-300 rounded px-2 py-1 text-xs">
+              <!-- Populated dynamically -->
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div class="bg-gray-50 px-5 py-3 border-t flex items-center justify-between">
+        <button onclick="closeFollowUpModal()" class="px-3.5 py-1.5 text-gray-600 hover:text-gray-900 text-xs">Cancel</button>
+        <button onclick="dispatchFollowUpAction()" id="btn-dispatch-follow-up" class="px-5 py-1.5 bg-[#2a94f4] hover:bg-[#1b82e2] text-white rounded text-xs font-semibold shadow flex items-center space-x-1.5">
+          <i data-lucide="send" class="w-4 h-4"></i>
+          <span id="btn-follow-up-label">Dispatch Follow-Up</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================================================== -->
+  <!-- CUSTOM ENVELOPE ALERT & CONFIRM MODAL                -->
+  <!-- ==================================================== -->
+  <div id="modal-custom-alert" class="fixed inset-0 bg-black/45 z-[70] hidden flex items-center justify-center p-4">
+    <div class="w-full max-w-[330px] flex flex-col items-center animate-alertPop">
+      <!-- Top Blue Card -->
+      <div class="w-full bg-[#2a94f4] rounded-xl px-6 pt-7 pb-6 text-center text-white shadow-xl relative z-10">
+        <!-- Cute Illustrated Envelope SVG -->
+        <div class="flex justify-center mb-4">
+          <svg width="136" height="92" viewBox="0 0 136 92" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <!-- Decorative Sparkles & Circles -->
+            <circle cx="16" cy="24" r="5" stroke="#7dd3fc" stroke-width="3"/>
+            <circle cx="118" cy="60" r="4.5" stroke="#7dd3fc" stroke-width="2.8"/>
+            <circle cx="106" cy="18" r="2.2" fill="#fde047"/>
+            <circle cx="24" cy="68" r="2.2" fill="#fde047"/>
+            <circle cx="114" cy="72" r="2.2" fill="#ffffff"/>
+            <path d="M22 44 L25 38 L28 44 L34 47 L28 50 L25 56 L22 50 L16 47 Z" fill="#1d4ed8" opacity="0.55"/>
+            <path d="M111 32 L113 28 L115 32 L119 34 L115 36 L113 40 L111 36 L107 34 Z" fill="#1d4ed8" opacity="0.55"/>
+            <!-- Envelope Back -->
+            <rect x="33" y="34" width="70" height="46" rx="4" fill="#1e3a8a" opacity="0.45"/>
+            <!-- Slip Peeking Out -->
+            <rect x="42" y="14" width="52" height="36" rx="4" fill="#dbeafe"/>
+            <text id="custom-alert-slip-text" x="68" y="33" text-anchor="middle" fill="#1e3a5f" font-family="monospace" font-weight="800" font-size="13" letter-spacing="1">####</text>
+            <!-- Envelope Body -->
+            <path d="M33 36 L68 60 L103 36 L103 76 C103 78.2 101.2 80 99 80 L37 80 C34.8 80 33 78.2 33 76 Z" fill="#ffffff"/>
+            <path d="M33 76 L56 54 L68 62 L80 54 L103 76 Z" fill="#f1f5f9"/>
+            <!-- Cute Face -->
+            <circle cx="53" cy="60" r="2.3" fill="#334155"/>
+            <circle cx="83" cy="60" r="2.3" fill="#334155"/>
+            <rect id="custom-alert-mouth" x="63" y="67" width="10" height="2.6" rx="1.3" fill="#334155"/>
+          </svg>
+        </div>
+
+        <!-- White Pill Title -->
+        <div class="inline-block bg-white rounded-full px-5 py-1.5 shadow-sm mb-3">
+          <span id="custom-alert-title" class="text-xs font-extrabold tracking-wide uppercase text-[#d9534f]">HEY! ARE YOU SURE?</span>
+        </div>
+
+        <!-- Message -->
+        <p id="custom-alert-message" class="text-xs leading-relaxed text-white/95 whitespace-pre-line font-medium">
+          Check your input, something seems wrong :)
+        </p>
+      </div>
+
+      <!-- Bottom White Action Tab -->
+      <div id="custom-alert-actions" class="w-[88%] bg-white rounded-b-xl shadow-md -mt-1 pt-3.5 pb-3 px-4 flex items-center justify-center gap-5 border-x border-b border-gray-200">
+        <button id="custom-alert-cancel-btn" onclick="resolveCustomAlert(false)" class="hidden text-xs font-bold tracking-wider uppercase text-gray-500 hover:text-gray-800 transition cursor-pointer">
+          CANCEL
+        </button>
+        <button id="custom-alert-ok-btn" onclick="resolveCustomAlert(true)" class="text-xs font-extrabold tracking-wider uppercase text-[#1d5d9b] hover:text-[#2a94f4] transition cursor-pointer">
+          OK
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================================================== -->
+  <!-- MODAL: BULK ADD MULTIPLE SENDERS                     -->
+  <!-- ==================================================== -->
+  <div id="modal-bulk-senders" class="fixed inset-0 bg-black/50 z-50 hidden flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-xl max-w-3xl w-full overflow-hidden border border-gray-200 flex flex-col max-h-[90vh]">
+      <div class="bg-[#2a94f4] text-white px-5 py-3 flex items-center justify-between">
+        <div class="flex items-center space-x-2">
+          <i data-lucide="users-round" class="w-4 h-4"></i>
+          <h3 class="font-bold text-sm">Bulk Add Multiple Senders</h3>
+        </div>
+        <button onclick="closeBulkSendersModal()" class="text-white/80 hover:text-white"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+
+      <div class="p-5 space-y-4 overflow-y-auto text-xs flex-1">
+        <!-- Shared SMTP / IMAP Server Settings -->
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-gray-50 p-3 rounded-xl border border-gray-200">
+          <div>
+            <label class="block font-semibold text-gray-700 mb-1">SMTP Server</label>
+            <input type="text" id="bulk-smtp-server" value="smtp.hostinger.com" class="w-full border rounded px-2.5 py-1.5 text-xs bg-white">
+          </div>
+          <div>
+            <label class="block font-semibold text-gray-700 mb-1">SMTP Port</label>
+            <input type="number" id="bulk-smtp-port" value="465" class="w-full border rounded px-2.5 py-1.5 text-xs bg-white">
+          </div>
+          <div>
+            <label class="block font-semibold text-gray-700 mb-1">IMAP Server</label>
+            <input type="text" id="bulk-imap-server" value="imap.hostinger.com" class="w-full border rounded px-2.5 py-1.5 text-xs bg-white">
+          </div>
+          <div>
+            <label class="block font-semibold text-gray-700 mb-1">IMAP Port</label>
+            <input type="number" id="bulk-imap-port" value="993" class="w-full border rounded px-2.5 py-1.5 text-xs bg-white">
+          </div>
+        </div>
+
+        <div class="flex items-center justify-between">
+          <span class="font-semibold text-gray-700">Add sender accounts and set each sender's daily mail limit:</span>
+          <button type="button" onclick="addBulkSenderRow()" class="px-3 py-1 bg-blue-50 hover:bg-blue-100 text-[#2a94f4] rounded-full text-xs font-semibold border border-blue-200">+ Add Row</button>
+        </div>
+
+        <div class="border border-gray-200 rounded-xl overflow-hidden">
+          <table class="min-w-full divide-y divide-gray-200 text-xs">
+            <thead class="bg-gray-50">
+              <tr>
+                <th class="px-3 py-2 text-left font-semibold text-gray-600">Sender Email *</th>
+                <th class="px-3 py-2 text-left font-semibold text-gray-600">Display Name</th>
+                <th class="px-3 py-2 text-left font-semibold text-gray-600">App / SMTP Password</th>
+                <th class="px-3 py-2 text-center font-semibold text-gray-600 w-28">Mails / Day</th>
+                <th class="px-3 py-2 w-10"></th>
+              </tr>
+            </thead>
+            <tbody id="bulk-senders-tbody" class="divide-y divide-gray-200 bg-white"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="bg-gray-50 px-5 py-3 border-t flex items-center justify-between">
+        <button onclick="closeBulkSendersModal()" class="px-4 py-1.5 text-gray-600 hover:text-gray-900 text-xs">Cancel</button>
+        <button onclick="saveBulkSenders()" class="px-5 py-2 bg-[#2a94f4] hover:bg-[#1b82e2] text-white rounded-full text-xs font-semibold">Save All Senders</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- App JavaScript logic -->
+  <script src="/static/js/app.js?v=20261202h"></script>
+  <script>
+    lucide.createIcons();
+  </script>
+</body>
+</html>

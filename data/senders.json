@@ -1,0 +1,34 @@
+[
+  {
+    "id": "s-ad2e1ad4",
+    "email": "harshit@profilent.tech",
+    "display_name": "Harshit",
+    "smtp_server": "smtp.hostinger.com",
+    "smtp_port": 465,
+    "imap_server": "imap.hostinger.com",
+    "imap_port": 993,
+    "sent_folder": "INBOX.Sent",
+    "max_emails": 75,
+    "password": "Pr0filent@2026",
+    "is_active": true,
+    "created_at": "2026-11-26T11:33:34+05:30",
+    "sent_today": 0,
+    "remaining_today": 75
+  },
+  {
+    "id": "s-88bdda6c",
+    "email": "harshit@profilent.digital",
+    "display_name": "Harshit Kandpal",
+    "smtp_server": "smtp.hostinger.com",
+    "smtp_port": 460,
+    "imap_server": "imap.hostinger.com",
+    "imap_port": 993,
+    "sent_folder": "INBOX.Sent",
+    "max_emails": 75,
+    "password": "Pr0filent@2026",
+    "is_active": true,
+    "created_at": "2026-12-03T17:19:18+05:30",
+    "sent_today": 0,
+    "remaining_today": 75
+  }
+]

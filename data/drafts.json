@@ -1,0 +1,6 @@
+{
+  "subject": "Hi {first_name}, can we connect?",
+  "body": "Hi {first_name},\n\nI came across {company_name} and wanted to reach out.\n\nWe help cleaning businesses automate their sales process \u2014 from capturing enquiries and sending instant quotes to following up with potential customers.\n\nOur system reduces manual work, saves time, and helps ensure no enquiry gets missed.\n\nWould you be available for a quick 10-minute demo, or would you prefer I send over some more information?",
+  "signature": "Best Regards,\n\nHarshit\nTechnical Consultant\nProfilent",
+  "_id": "default_draft"
+}

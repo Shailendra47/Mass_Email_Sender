@@ -1,0 +1,160 @@
+/* Outlook Design Theme & Custom Styles */
+:root {
+  --outlook-blue: #2a94f4;
+  --outlook-dark-blue: #1b82e2;
+  --outlook-light-blue: #c7e0f4;
+  --outlook-bg: #f4f8fe;
+  --outlook-card: #ffffff;
+  --outlook-border: #edebe9;
+  --outlook-hover: #f4f8fe;
+  --outlook-text: #323130;
+  --outlook-secondary-text: #605e5c;
+  --outlook-ribbon: #fbfbfb;
+}
+
+html {
+  font-size: 16px;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  color: var(--outlook-text);
+  background-color: var(--outlook-bg);
+}
+
+.outlook-header {
+  background-color: var(--outlook-blue);
+  color: #ffffff;
+  border-bottom: 1px solid var(--outlook-dark-blue);
+}
+
+.flat-card {
+  background-color: var(--outlook-card);
+  border: 1px solid var(--outlook-border);
+  border-radius: 16px;
+}
+
+.outlook-ribbon-btn {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 14px;
+  border-radius: 9999px;
+  font-size: 12px;
+  font-weight: 500;
+  transition: all 0.15s ease-in-out;
+}
+
+.outlook-ribbon-btn:hover {
+  background-color: rgba(0, 120, 212, 0.08);
+}
+
+.outlook-editor {
+  min-height: 280px;
+  outline: none;
+  font-family: Calibri, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 16px;
+  line-height: 1.6;
+}
+
+.outlook-editor:empty:before {
+  content: attr(placeholder);
+  color: #a19f9d;
+  pointer-events: none;
+  display: block;
+}
+
+/* Custom scrollbars like Office 365 */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: #f1f1f1;
+}
+::-webkit-scrollbar-thumb {
+  background: #c8c6c4;
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #a19f9d;
+}
+
+.badge-tag {
+  cursor: pointer;
+  transition: all 0.15s ease;
+  user-select: none;
+}
+.badge-tag:hover {
+  transform: translateY(-1px);
+  filter: brightness(0.95);
+}
+
+/* Pulse animation for sending */
+@keyframes sendingPulse {
+  0% { opacity: 0.6; }
+  50% { opacity: 1; }
+  100% { opacity: 0.6; }
+}
+.sending-indicator {
+  animation: sendingPulse 1.5s infinite;
+}
+
+/* Smooth motion entrance when switching workspace tabs */
+@keyframes tabMotionIn {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+.tab-motion-in {
+  animation: tabMotionIn 0.26s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+.tab-btn:active {
+  transform: scale(0.96);
+}
+
+/* Navbar Workspace Pill Buttons (Merged into #2a94f4 header) */
+.nav-pill-btn {
+  color: rgba(255, 255, 255, 0.92);
+  background-color: transparent;
+  transition: background-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease, transform 0.12s ease;
+}
+.nav-pill-btn:hover {
+  background-color: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+}
+.nav-pill-btn.active {
+  background-color: #ffffff;
+  color: #2a94f4;
+  font-weight: 600;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.12);
+}
+.nav-pill-btn .nav-badge {
+  background-color: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+}
+.nav-pill-btn.active .nav-badge {
+  background-color: #dbeafe;
+  color: #2a94f4;
+}
+
+/* Pop-in animation for custom alert card */
+@keyframes alertPop {
+  from {
+    opacity: 0;
+    transform: scale(0.9) translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+.animate-alertPop {
+  animation: alertPop 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}

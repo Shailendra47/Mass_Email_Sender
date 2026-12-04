@@ -1,0 +1,207 @@
+import os
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+try:
+    import certifi
+    _TLS_CA = certifi.where()
+except Exception:
+    _TLS_CA = None
+
+try:
+    from pymongo import MongoClient, ReplaceOne
+    from pymongo.errors import PyMongoError
+    _PYMONGO_AVAILABLE = True
+except Exception:
+    MongoClient = None
+    ReplaceOne = None
+    PyMongoError = Exception
+    _PYMONGO_AVAILABLE = False
+
+BASE_DIR = Path(__file__).resolve().parent
+_MONGO_LOCK = threading.RLock()
+_CLIENT = None
+_DB = None
+_LAST_ERROR: str | None = None
+_LAST_ATTEMPT_TS: float = 0.0
+_RETRY_COOLDOWN_SECONDS = 30.0
+_MIGRATED_COLLECTIONS: set[str] = set()
+
+DB_NAME = "mass_mail_sender"
+
+
+def _load_env_if_needed():
+    if os.environ.get("MONGODB_URI"):
+        return
+    env_path = BASE_DIR / ".env"
+    if not env_path.exists():
+        return
+    try:
+        with open(env_path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                k = k.strip()
+                v = v.strip().strip('"').strip("'")
+                if k and k not in os.environ:
+                    os.environ[k] = v
+    except Exception:
+        pass
+
+
+def get_db(force_retry: bool = False):
+    """Return a connected MongoDB Atlas database handle, or None if unavailable."""
+    global _CLIENT, _DB, _LAST_ERROR, _LAST_ATTEMPT_TS
+    if not _PYMONGO_AVAILABLE:
+        _LAST_ERROR = "pymongo is not installed"
+        return None
+
+    with _MONGO_LOCK:
+        if _DB is not None:
+            return _DB
+
+        now = time.time()
+        if not force_retry and _LAST_ATTEMPT_TS > 0 and (now - _LAST_ATTEMPT_TS) < _RETRY_COOLDOWN_SECONDS:
+            return None
+        _LAST_ATTEMPT_TS = now
+
+        _load_env_if_needed()
+        uri = (os.environ.get("MONGODB_URI") or "").strip()
+        if not uri:
+            _LAST_ERROR = "MONGODB_URI is not configured in .env"
+            return None
+
+        try:
+            kwargs: dict[str, Any] = {
+                "serverSelectionTimeoutMS": 3000,
+                "connectTimeoutMS": 3000,
+                "socketTimeoutMS": 8000,
+            }
+            if _TLS_CA:
+                kwargs["tlsCAFile"] = _TLS_CA
+            client = MongoClient(uri, **kwargs)
+            client.admin.command("ping")
+            _CLIENT = client
+            _DB = client[DB_NAME]
+            _LAST_ERROR = None
+            return _DB
+        except Exception as e:
+            _LAST_ERROR = str(e)
+            _CLIENT = None
+            _DB = None
+            return None
+
+
+def get_mongo_status() -> dict:
+    db = get_db(force_retry=True)
+    return {
+        "connected": db is not None,
+        "database": DB_NAME,
+        "error": _LAST_ERROR,
+    }
+
+
+def _strip_id(doc: dict) -> dict:
+    if "_id" in doc:
+        doc = dict(doc)
+        doc.pop("_id", None)
+    return doc
+
+
+def load_collection_list(name: str, key_field: str = "id", local_fallback: list[dict] | None = None, sort_desc: str | None = None) -> list[dict] | None:
+    """
+    Load all documents from a MongoDB Atlas collection.
+    If the collection is empty and local_fallback has items, seed Atlas once.
+    Returns None if MongoDB Atlas is unreachable so caller can use local JSON.
+    """
+    db = get_db()
+    if db is None:
+        return None
+    try:
+        coll = db[name]
+        cursor = coll.find({})
+        if sort_desc:
+            cursor = cursor.sort(sort_desc, -1)
+        docs = [_strip_id(d) for d in cursor]
+        if not docs and local_fallback and name not in _MIGRATED_COLLECTIONS:
+            _MIGRATED_COLLECTIONS.add(name)
+            sync_collection_list(name, local_fallback, key_field=key_field)
+            return list(local_fallback)
+        _MIGRATED_COLLECTIONS.add(name)
+        return docs
+    except Exception as e:
+        print(f"[MONGO] Read error ({name}): {e}")
+        return None
+
+
+def sync_collection_list(name: str, items: list[dict], key_field: str = "id") -> bool:
+    """Replace/sync a list of dicts into a MongoDB Atlas collection."""
+    db = get_db()
+    if db is None:
+        return False
+    try:
+        coll = db[name]
+        keys = [item.get(key_field) for item in items if item.get(key_field)]
+        if keys:
+            coll.delete_many({key_field: {"$nin": keys}})
+            ops = [
+                ReplaceOne({key_field: item[key_field]}, _strip_id(item), upsert=True)
+                for item in items if item.get(key_field)
+            ]
+            if ops:
+                coll.bulk_write(ops, ordered=False)
+        else:
+            coll.delete_many({})
+        return True
+    except Exception as e:
+        print(f"[MONGO] Write error ({name}): {e}")
+        return False
+
+
+def load_singleton(name: str, doc_id: str, local_fallback: dict | None = None) -> dict | None:
+    db = get_db()
+    if db is None:
+        return None
+    try:
+        coll = db[name]
+        doc = coll.find_one({"_id": doc_id})
+        if doc:
+            return _strip_id(doc)
+        if local_fallback:
+            save_singleton(name, doc_id, local_fallback)
+            return dict(local_fallback)
+        return None
+    except Exception as e:
+        print(f"[MONGO] Singleton read error ({name}/{doc_id}): {e}")
+        return None
+
+
+def save_singleton(name: str, doc_id: str, data: dict) -> bool:
+    db = get_db()
+    if db is None:
+        return False
+    try:
+        coll = db[name]
+        clean = _strip_id(data)
+        clean["_id"] = doc_id
+        coll.replace_one({"_id": doc_id}, clean, upsert=True)
+        return True
+    except Exception as e:
+        print(f"[MONGO] Singleton write error ({name}/{doc_id}): {e}")
+        return False
+
+
+def append_sent_log(entry: dict) -> bool:
+    db = get_db()
+    if db is None:
+        return False
+    try:
+        db["sent_logs"].insert_one(dict(entry))
+        return True
+    except Exception as e:
+        print(f"[MONGO] Log insert error: {e}")
+        return False

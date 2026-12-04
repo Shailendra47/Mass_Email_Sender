@@ -1,0 +1,8 @@
+{
+  "invalid-address.com": {
+    "email": "invalid-address.com",
+    "reason": "Filtered during validated send",
+    "source": "Validated Send",
+    "recorded_at": "2026-12-02T18:07:50+05:30"
+  }
+}

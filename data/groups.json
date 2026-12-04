@@ -1,0 +1,474 @@
+[
+  {
+    "id": "grp-default",
+    "name": "Group 1",
+    "contact_count": 1,
+    "created_at": "2026-11-25T17:13:09+05:30",
+    "last_sent_at": "2026-11-30T17:52:09+05:30",
+    "last_session_id": "SES-20261130-175209",
+    "contacts": [
+      {
+        "email": "shailendrasinghdeo369@gmail.com",
+        "first_name": "john",
+        "last_name": "doe",
+        "company_name": "Partners Commercial Cleaning",
+        "job_title": "Director of Finance",
+        "website": "partnersclean.com"
+      }
+    ]
+  },
+  {
+    "id": "grp-6a1b9ae5",
+    "name": "Group 1 - Commercial Cleaners",
+    "contact_count": 3,
+    "created_at": "2026-11-25T17:13:09+05:30",
+    "last_sent_at": "2026-12-02T11:02:28+05:30",
+    "last_session_id": "SES-20261202-110228",
+    "contacts": [
+      {
+        "email": "alex.cleaning@example.com",
+        "first_name": "Alex",
+        "last_name": "Taylor",
+        "company_name": "CleanCo Ltd",
+        "job_title": "Founder",
+        "website": "cleanco.co.uk"
+      },
+      {
+        "email": "sarah.cleaning@example.com",
+        "first_name": "Sarah",
+        "last_name": "Jenkins",
+        "company_name": "Sparkle Services",
+        "job_title": "Operations Head",
+        "website": "sparkle.com"
+      },
+      {
+        "email": "mike.cleaning@example.com",
+        "first_name": "Mike",
+        "last_name": "Brown",
+        "company_name": "Apex Cleaning",
+        "job_title": "General Manager",
+        "website": "apexclean.org"
+      }
+    ]
+  },
+  {
+    "id": "grp-a4c99357",
+    "name": "Group 1 - Commercial Cleaners",
+    "contact_count": 3,
+    "created_at": "2026-11-25T17:15:57+05:30",
+    "last_sent_at": "2026-12-02T11:02:28+05:30",
+    "last_session_id": "SES-20261202-110228",
+    "contacts": [
+      {
+        "email": "alex.cleaning@example.com",
+        "first_name": "Alex",
+        "last_name": "Taylor",
+        "company_name": "CleanCo Ltd",
+        "job_title": "Founder",
+        "website": "cleanco.co.uk"
+      },
+      {
+        "email": "sarah.cleaning@example.com",
+        "first_name": "Sarah",
+        "last_name": "Jenkins",
+        "company_name": "Sparkle Services",
+        "job_title": "Operations Head",
+        "website": "sparkle.com"
+      },
+      {
+        "email": "mike.cleaning@example.com",
+        "first_name": "Mike",
+        "last_name": "Brown",
+        "company_name": "Apex Cleaning",
+        "job_title": "General Manager",
+        "website": "apexclean.org"
+      }
+    ]
+  },
+  {
+    "id": "grp-095f9240",
+    "name": "Group 1",
+    "contact_count": 8,
+    "created_at": "2026-11-26T12:03:16+05:30",
+    "last_sent_at": "2026-11-26T12:04:00+05:30",
+    "last_session_id": "SES-20261126-120400",
+    "contacts": [
+      {
+        "email": "ken@profilent.tech",
+        "first_name": "Ken",
+        "last_name": "Smith",
+        "company_name": "",
+        "job_title": "",
+        "website": ""
+      },
+      {
+        "email": "hc@profilent.io",
+        "first_name": "Himanshu",
+        "last_name": "Joshi",
+        "company_name": "",
+        "job_title": "",
+        "website": ""
+      },
+      {
+        "email": "hj@profilent.io",
+        "first_name": "Himanshu",
+        "last_name": "Joshi",
+        "company_name": "",
+        "job_title": "",
+        "website": ""
+      },
+      {
+        "email": "himanshu@profilent.io",
+        "first_name": "Himanshu",
+        "last_name": "Joshi",
+        "company_name": "",
+        "job_title": "",
+        "website": ""
+      },
+      {
+        "email": "himanshu.joshi@profilent.com",
+        "first_name": "Himanshu",
+        "last_name": "Joshi",
+        "company_name": "",
+        "job_title": "",
+        "website": ""
+      },
+      {
+        "email": "ken@profilent.io",
+        "first_name": "Ken",
+        "last_name": "Smith",
+        "company_name": "",
+        "job_title": "",
+        "website": ""
+      },
+      {
+        "email": "shailendrasinghdeo437@gmail.com",
+        "first_name": "Shailendra",
+        "last_name": "Singh Deo",
+        "company_name": "",
+        "job_title": "",
+        "website": ""
+      },
+      {
+        "email": "tikam.profilent@gmail.com",
+        "first_name": "Tikam",
+        "last_name": "Bisht",
+        "company_name": "",
+        "job_title": "",
+        "website": ""
+      }
+    ]
+  },
+  {
+    "id": "grp-19249d15",
+    "name": "Group 1 - Commercial Cleaners",
+    "contact_count": 3,
+    "created_at": "2026-11-26T12:14:36+05:30",
+    "last_sent_at": "2026-12-02T11:02:28+05:30",
+    "last_session_id": "SES-20261202-110228",
+    "contacts": [
+      {
+        "email": "alex.cleaning@example.com",
+        "first_name": "Alex",
+        "last_name": "Taylor",
+        "company_name": "CleanCo Ltd",
+        "job_title": "Founder",
+        "website": "cleanco.co.uk"
+      },
+      {
+        "email": "sarah.cleaning@example.com",
+        "first_name": "Sarah",
+        "last_name": "Jenkins",
+        "company_name": "Sparkle Services",
+        "job_title": "Operations Head",
+        "website": "sparkle.com"
+      },
+      {
+        "email": "mike.cleaning@example.com",
+        "first_name": "Mike",
+        "last_name": "Brown",
+        "company_name": "Apex Cleaning",
+        "job_title": "General Manager",
+        "website": "apexclean.org"
+      }
+    ]
+  },
+  {
+    "id": "grp-46bd8ef6",
+    "name": "Group 6",
+    "contact_count": 18,
+    "created_at": "2026-11-26T13:12:20+05:30",
+    "last_sent_at": "2026-11-26T13:32:13+05:30",
+    "last_session_id": "SES-20261126-133212",
+    "contacts": [
+      {
+        "email": "ken@profilent.tech",
+        "first_name": "Ken",
+        "last_name": "Smith",
+        "company_name": "",
+        "job_title": "",
+        "website": ""
+      },
+      {
+        "email": "hc@profilent.io",
+        "first_name": "Himanshu",
+        "last_name": "Joshi",
+        "company_name": "",
+        "job_title": "",
+        "website": ""
+      },
+      {
+        "email": "hj@profilent.io",
+        "first_name": "Himanshu",
+        "last_name": "Joshi",
+        "company_name": "",
+        "job_title": "",
+        "website": ""
+      },
+      {
+        "email": "himanshu@profilent.io",
+        "first_name": "Himanshu",
+        "last_name": "Joshi",
+        "company_name": "",
+        "job_title": "",
+        "website": ""
+      },
+      {
+        "email": "himanshu.joshi@profilent.com",
+        "first_name": "Himanshu",
+        "last_name": "Joshi",
+        "company_name": "",
+        "job_title": "",
+        "website": ""
+      },
+      {
+        "email": "ken@profilent.io",
+        "first_name": "Ken",
+        "last_name": "Smith",
+        "company_name": "",
+        "job_title": "",
+        "website": ""
+      },
+      {
+        "email": "shailendrasinghdeo437@gmail.com",
+        "first_name": "Shailendra",
+        "last_name": "Singh Deo",
+        "company_name": "",
+        "job_title": "",
+        "website": ""
+      },
+      {
+        "email": "tikam.profilent@gmail.com",
+        "first_name": "Tikam",
+        "last_name": "Bisht",
+        "company_name": "",
+        "job_title": "",
+        "website": ""
+      },
+      {
+        "email": "harsh.k@profilent.tech",
+        "first_name": "Harshit",
+        "last_name": "Kumar",
+        "company_name": "",
+        "job_title": "",
+        "website": ""
+      },
+      {
+        "email": "harsh@profilent.tech",
+        "first_name": "Harshit",
+        "last_name": "Kumar",
+        "company_name": "",
+        "job_title": "",
+        "website": ""
+      },
+      {
+        "email": "p.harshit@profilent.tech",
+        "first_name": "Harshit",
+        "last_name": "Kumar",
+        "company_name": "",
+        "job_title": "",
+        "website": ""
+      },
+      {
+        "email": "kumar.harshit@profilent.tech",
+        "first_name": "Harshit",
+        "last_name": "Kumar",
+        "company_name": "",
+        "job_title": "",
+        "website": ""
+      },
+      {
+        "email": "joshi.himanshu@profilent.tech",
+        "first_name": "Himanshu",
+        "last_name": "Joshi",
+        "company_name": "",
+        "job_title": "",
+        "website": ""
+      },
+      {
+        "email": "h.joshi@profilent.tech",
+        "first_name": "Himanshu",
+        "last_name": "Joshi",
+        "company_name": "",
+        "job_title": "",
+        "website": ""
+      },
+      {
+        "email": "k.harshit@profilent.tech",
+        "first_name": "Harshit",
+        "last_name": "Kumar",
+        "company_name": "",
+        "job_title": "",
+        "website": ""
+      },
+      {
+        "email": "abc@xyz.com",
+        "first_name": "abc",
+        "last_name": "xyz",
+        "company_name": "",
+        "job_title": "",
+        "website": ""
+      },
+      {
+        "email": "hfbkbk@gewjha.xyz",
+        "first_name": "hfbkbk",
+        "last_name": "Gewjha",
+        "company_name": "",
+        "job_title": "",
+        "website": ""
+      },
+      {
+        "email": "dsvjhahaj@qjsawebj.yqr",
+        "first_name": "dsvjhahaj",
+        "last_name": "qjsawebj",
+        "company_name": "",
+        "job_title": "",
+        "website": ""
+      }
+    ]
+  },
+  {
+    "id": "grp-7fdb4068",
+    "name": "Group 7",
+    "contact_count": 1,
+    "created_at": "2026-11-30T17:50:24+05:30",
+    "last_sent_at": null,
+    "last_session_id": null,
+    "contacts": [
+      {
+        "email": "hfkdfjka.ehadjksds@sdahdjhsdfh.bsdhahw",
+        "first_name": "hfkdfjka",
+        "last_name": "ehadjksds",
+        "company_name": "",
+        "job_title": "",
+        "website": ""
+      }
+    ]
+  },
+  {
+    "id": "grp-49d25548",
+    "name": "Group 1 - Commercial Cleaners",
+    "contact_count": 3,
+    "created_at": "2026-11-30T18:30:38+05:30",
+    "last_sent_at": "2026-12-02T11:02:28+05:30",
+    "last_session_id": "SES-20261202-110227",
+    "contacts": [
+      {
+        "email": "alex.cleaning@example.com",
+        "first_name": "Alex",
+        "last_name": "Taylor",
+        "company_name": "CleanCo Ltd",
+        "job_title": "Founder",
+        "website": "cleanco.co.uk"
+      },
+      {
+        "email": "sarah.cleaning@example.com",
+        "first_name": "Sarah",
+        "last_name": "Jenkins",
+        "company_name": "Sparkle Services",
+        "job_title": "Operations Head",
+        "website": "sparkle.com"
+      },
+      {
+        "email": "mike.cleaning@example.com",
+        "first_name": "Mike",
+        "last_name": "Brown",
+        "company_name": "Apex Cleaning",
+        "job_title": "General Manager",
+        "website": "apexclean.org"
+      }
+    ]
+  },
+  {
+    "id": "grp-39df10d0",
+    "name": "Group 1 - Commercial Cleaners",
+    "contact_count": 3,
+    "created_at": "2026-12-02T11:14:56+05:30",
+    "last_sent_at": "2026-12-02T11:15:14+05:30",
+    "last_session_id": "SES-20261202-111514",
+    "contacts": [
+      {
+        "email": "alex.cleaning@example.com",
+        "first_name": "Alex",
+        "last_name": "Taylor",
+        "company_name": "CleanCo Ltd",
+        "job_title": "Founder",
+        "website": "cleanco.co.uk"
+      },
+      {
+        "email": "sarah.cleaning@example.com",
+        "first_name": "Sarah",
+        "last_name": "Jenkins",
+        "company_name": "Sparkle Services",
+        "job_title": "Operations Head",
+        "website": "sparkle.com"
+      },
+      {
+        "email": "mike.cleaning@example.com",
+        "first_name": "Mike",
+        "last_name": "Brown",
+        "company_name": "Apex Cleaning",
+        "job_title": "General Manager",
+        "website": "apexclean.org"
+      }
+    ]
+  },
+  {
+    "id": "grp-74c4d142",
+    "name": "Validated - Group 1",
+    "contact_count": 1,
+    "created_at": "2026-12-03T13:49:27+05:30",
+    "last_sent_at": null,
+    "last_session_id": null,
+    "contacts": [
+      {
+        "email": "shailendrasinghdeo369@gmail.com",
+        "first_name": "john",
+        "last_name": "doe",
+        "company_name": "Partners Commercial Cleaning",
+        "job_title": "Director of Finance",
+        "website": "partnersclean.com"
+      }
+    ],
+    "is_validated_group": true
+  },
+  {
+    "id": "grp-45828f25",
+    "name": "Validated - Campaign 2",
+    "contact_count": 1,
+    "created_at": "2026-12-03T18:14:43+05:30",
+    "last_sent_at": null,
+    "last_session_id": null,
+    "contacts": [
+      {
+        "email": "shailendrasinghdeo369@gmail.com",
+        "first_name": "john",
+        "last_name": "doe",
+        "company_name": "Partners Commercial Cleaning",
+        "job_title": "Director of Finance",
+        "website": "partnersclean.com"
+      }
+    ],
+    "is_validated_group": true
+  }
+]
