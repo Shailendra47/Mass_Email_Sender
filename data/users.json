@@ -1,0 +1,22 @@
+[
+  {
+    "id": "u-admin",
+    "username": "Admin",
+    "password": "",
+    "full_name": "Administrator",
+    "email": "",
+    "role": "Admin",
+    "is_active": true,
+    "created_at": "2026-12-08T16:13:32+05:30"
+  },
+  {
+    "id": "u-909418e2",
+    "username": "shailendraSDE",
+    "password": "Root#868788",
+    "full_name": "Shailendra singh deo",
+    "email": "shailendrasinghdeo369@gmail.com",
+    "role": "User",
+    "is_active": true,
+    "created_at": "2026-12-09T10:09:10+05:30"
+  }
+]

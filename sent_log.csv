@@ -2090,3 +2090,5 @@ date,recipient,sender,status,logged_at,details
 2026-12-03,alex.cleaning@example.com,harshit@profilent.tech,sent,2026-12-03T09:48:45+05:30,[DRY RUN] Simulation successful. Email formatted and ready.
 2026-12-03,sarah.cleaning@example.com,harshit@profilent.tech,sent,2026-12-03T09:48:52+05:30,[DRY RUN] Simulation successful. Email formatted and ready.
 2026-12-03,mike.cleaning@example.com,harshit@profilent.tech,sent,2026-12-03T09:48:59+05:30,[DRY RUN] Simulation successful. Email formatted and ready.
+2026-12-07,shailendrasinghdeo369@gmail.com,harshit@profilent.tech,sent,2026-12-07T15:23:13+05:30,SMTP accepted the message.
+2026-12-07,shailendrasinghdeo369@gmail.com,harshit@profilent.tech,sent,2026-12-07T16:36:31+05:30,SMTP accepted the message.

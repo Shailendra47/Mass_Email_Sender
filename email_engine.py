@@ -59,11 +59,14 @@ def make_email_message(sender_dict: dict, recipient: str, subject_tpl: str, body
         full_text = body
 
     # Plaintext fallback + HTML content if body contains HTML tags
-    if "<p>" in full_text or "<div>" in full_text or "<br" in full_text or "<b>" in full_text or "<strong>" in full_text:
-        # Generate plain text by stripping html tags
-        plain_text = _HTML_TAG_RE.sub('', full_text)
+    if re.search(r"<(p|div|br|b|strong|i|em|u|s|strike|ul|ol|li|a|span|font)\b", full_text, re.I):
+        # Generate plain text by converting block/br tags to newlines before stripping HTML
+        plain_text = re.sub(r"<br\s*/?>|</p>|</div>|</li>", "\n", full_text, flags=re.I)
+        plain_text = _HTML_TAG_RE.sub('', plain_text).strip()
         msg.set_content(plain_text)
-        msg.add_alternative(full_text.replace("\n", "<br/>") if "<br" not in full_text else full_text, subtype="html")
+        sig_html = f"<br><br>{signature.replace(chr(10), '<br>')}" if signature else ""
+        html_body = f"{body.rstrip()}{sig_html}"
+        msg.add_alternative(html_body, subtype="html")
     else:
         msg.set_content(full_text)
 
@@ -323,7 +326,10 @@ def run_sending_job(
                     ACTIVE_TASKS[session_id]["failed"] = failed_count
                 else:
                     success = False
+                    status = ""
+                    details = ""
                     for attempt in range(1, MAX_CONNECTION_ATTEMPTS + 1):
+                        effective_sig = (sender.get("signature") or "").strip() or signature
                         res_status, res_details, sent_msg = send_one(
                             sender=sender,
                             recipient=recipient_email,
@@ -331,7 +337,7 @@ def run_sending_job(
                             contact=contact,
                             subject_tpl=subject_tpl,
                             body_tpl=body_tpl,
-                            signature=signature
+                            signature=effective_sig
                         )
 
                         if res_status == "SENT":
@@ -420,6 +426,11 @@ def run_sending_job(
     except Exception as e:
         ACTIVE_TASKS[session_id]["status"] = "error"
         ACTIVE_TASKS[session_id]["error"] = str(e)
+        ACTIVE_TASKS[session_id]["logs"].append({
+            "recipient": ACTIVE_TASKS[session_id].get("current_recipient") or "system",
+            "status": "failed",
+            "details": str(e)
+        })
         update_session(session_id, {
             "status": "failed",
             "details": results

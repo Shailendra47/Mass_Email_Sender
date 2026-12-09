@@ -1,5 +1,31 @@
 // Profilent Mass Mail Sender & Mailmerge Client App
-let authToken = localStorage.getItem("profilent_mail_token") || "";
+let authToken = sessionStorage.getItem("profilent_mail_token") || "";
+let currentLoggedInUser = null;
+
+function updateNavbarUserPill() {
+  const pill = document.getElementById("navbar-user-pill");
+  const nameEl = document.getElementById("navbar-user-name");
+  if (pill && nameEl) {
+    if (currentLoggedInUser && authToken) {
+      nameEl.textContent = currentLoggedInUser.full_name || currentLoggedInUser.username || "User";
+      pill.classList.remove("hidden");
+    } else {
+      pill.classList.add("hidden");
+    }
+  }
+
+  const card = document.getElementById("sidebar-user-card");
+  if (!card) return;
+  const u = currentLoggedInUser || {};
+  const displayName = u.full_name || u.username || "User";
+  const initials = displayName.split(/\s+/).filter(Boolean).slice(0, 2).map(p => p[0].toUpperCase()).join("") || "U";
+  const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+  setTxt("sidebar-user-initials", initials);
+  setTxt("sidebar-user-fullname", displayName);
+  setTxt("sidebar-user-role", u.role || "User");
+  setTxt("sidebar-user-username", `@${u.username || "user"}`);
+  setTxt("sidebar-user-email", u.email || "No email set");
+}
 let currentSenders = [];
 let allContacts = [];
 let currentValidatedResults = null;
@@ -102,11 +128,7 @@ window.alert = (msg) => {
 // INITIALIZATION
 // ==========================================
 document.addEventListener("DOMContentLoaded", () => {
-  if (authToken) {
-    checkAuth();
-  } else {
-    showLoginModal();
-  }
+  checkAuth();
 });
 
 function getAuthHeaders() {
@@ -132,6 +154,60 @@ function hideLoginModal() {
   document.getElementById("login-modal").classList.add("hidden");
 }
 
+function toggleAuthMode(mode) {
+  const signInEl = document.getElementById("auth-signin-fields");
+  const regEl = document.getElementById("auth-register-fields");
+  const errBox = document.getElementById("login-error");
+  if (errBox) errBox.classList.add("hidden");
+  const isReg = mode === "register";
+  if (signInEl) signInEl.classList.toggle("hidden", isReg);
+  if (regEl) regEl.classList.toggle("hidden", !isReg);
+}
+
+async function handleRegister() {
+  const full_name = (document.getElementById("reg-fullname")?.value || "").trim();
+  const username = (document.getElementById("reg-username")?.value || "").trim();
+  const email = (document.getElementById("reg-email")?.value || "").trim();
+  const password = (document.getElementById("reg-password")?.value || "").trim();
+  const errorBox = document.getElementById("login-error");
+  const errorMsg = document.getElementById("login-error-msg");
+
+  if (!username && !email) {
+    if (errorMsg) errorMsg.textContent = "Please enter a username or email.";
+    if (errorBox) errorBox.classList.remove("hidden");
+    return;
+  }
+  if (password.length < 4) {
+    if (errorMsg) errorMsg.textContent = "Password must be at least 4 characters.";
+    if (errorBox) errorBox.classList.remove("hidden");
+    return;
+  }
+
+  try {
+    const res = await fetch("/api/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ full_name, username: username || email.split("@")[0], email, password })
+    });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      authToken = data.token;
+      currentLoggedInUser = data.user || { username };
+      sessionStorage.setItem("profilent_mail_token", authToken);
+      updateNavbarUserPill();
+      hideLoginModal();
+      switchTab("compose");
+      initApp();
+    } else {
+      if (errorMsg) errorMsg.textContent = data.detail || "Registration failed.";
+      if (errorBox) errorBox.classList.remove("hidden");
+    }
+  } catch (err) {
+    if (errorMsg) errorMsg.textContent = "Could not connect to server: " + err.message;
+    if (errorBox) errorBox.classList.remove("hidden");
+  }
+}
+
 async function handleLogin() {
   const username = document.getElementById("login-username").value.trim();
   const password = document.getElementById("login-password").value.trim();
@@ -147,8 +223,11 @@ async function handleLogin() {
     const data = await res.json();
     if (res.ok && data.success) {
       authToken = data.token;
-      localStorage.setItem("profilent_mail_token", authToken);
+      currentLoggedInUser = data.user || { username };
+      sessionStorage.setItem("profilent_mail_token", authToken);
+      updateNavbarUserPill();
       hideLoginModal();
+      switchTab("compose");
       initApp();
     } else {
       errorMsg.textContent = data.detail || "Invalid username or password.";
@@ -161,12 +240,25 @@ async function handleLogin() {
 }
 
 async function checkAuth() {
+  if (!authToken) {
+    showLoginModal();
+    return;
+  }
   try {
     const res = await fetch("/api/me", { headers: getAuthHeaders() });
     if (res.ok) {
+      const meData = await res.json();
+      currentLoggedInUser = meData.user || { username: "Admin" };
+      updateNavbarUserPill();
       hideLoginModal();
+      switchTab("compose");
       initApp();
     } else {
+      authToken = "";
+      currentLoggedInUser = null;
+      masterUnlocked = false;
+      updateNavbarUserPill();
+      sessionStorage.removeItem("profilent_mail_token");
       showLoginModal();
     }
   } catch (err) {
@@ -190,10 +282,17 @@ document.addEventListener("click", (e) => {
 
 async function handleLogout() {
   try {
-    await fetch("/api/logout", { method: "POST", headers: getAuthHeaders() });
+    if (authToken) {
+      await fetch("/api/logout", { method: "POST", headers: getAuthHeaders() });
+    }
   } catch (e) {}
-  localStorage.removeItem("profilent_mail_token");
+  sessionStorage.removeItem("profilent_mail_token");
+  sessionStorage.removeItem("profilent_master_unlocked");
   authToken = "";
+  currentLoggedInUser = null;
+  masterUnlocked = false;
+  updateNavbarUserPill();
+  switchTab("compose");
   showLoginModal();
 }
 
@@ -203,19 +302,20 @@ async function handleLogout() {
 async function initApp() {
   await Promise.all([
     loadSenders(),
-    loadDraft(),
     loadContacts(),
     loadGroups(),
     loadTimezones(),
     loadDashboardData(),
     loadNgrokStatus(),
-    loadScheduledJobs()
+    loadScheduledJobs(),
+    loadBouncedSet()
   ]);
   loadCampaignItems();
   if (!_iconsInitialized) {
     refreshIcons();
     _iconsInitialized = true;
   }
+  updateNavSlidingPill();
 }
 
 // ==========================================
@@ -249,34 +349,43 @@ function switchMasterSubTab(subName) {
   const overviewEl = document.getElementById("master-sub-overview");
   const mailmergeHost = document.getElementById("master-sub-mailmerge");
   const contactsHost = document.getElementById("master-sub-contacts");
-  const invalidEl = document.getElementById("master-sub-invalid");
+  const sendersEl = document.getElementById("master-sub-senders");
   const bouncedEl = document.getElementById("master-sub-bounced");
   const validatedEl = document.getElementById("master-sub-validated");
+  const usersEl = document.getElementById("master-sub-users");
 
-  [overviewEl, mailmergeHost, contactsHost, invalidEl, bouncedEl, validatedEl].forEach(el => {
+  [overviewEl, mailmergeHost, contactsHost, sendersEl, bouncedEl, validatedEl, usersEl].forEach(el => {
     if (el) el.classList.add("hidden");
   });
 
   document.querySelectorAll(".master-sub-btn").forEach(btn => {
-    btn.classList.remove("bg-[#2a94f4]", "text-white", "font-semibold");
+    btn.classList.remove("is-active", "text-white", "font-semibold");
     btn.classList.add("bg-gray-100", "text-gray-700", "font-medium");
   });
 
   const activeBtn = document.getElementById(`master-sub-btn-${subName}`);
   if (activeBtn) {
     activeBtn.classList.remove("bg-gray-100", "text-gray-700", "font-medium");
-    activeBtn.classList.add("bg-[#2a94f4]", "text-white", "font-semibold");
+    activeBtn.classList.add("is-active", "text-white", "font-semibold");
   }
+  requestAnimationFrame(updateMasterSlidingPill);
+
+  const _animateShow = (el) => {
+    if (!el) return;
+    el.classList.remove("hidden", "tab-motion-in");
+    void el.offsetWidth;
+    el.classList.add("tab-motion-in");
+  };
 
   if (subName === "overview") {
-    if (overviewEl) overviewEl.classList.remove("hidden");
+    _animateShow(overviewEl);
     loadMasterDashboard();
   } else if (subName === "mailmerge") {
     const dashEl = document.getElementById("tab-content-dashboard");
     if (mailmergeHost && dashEl) {
       mailmergeHost.appendChild(dashEl);
       dashEl.classList.remove("hidden");
-      mailmergeHost.classList.remove("hidden");
+      _animateShow(mailmergeHost);
     }
     loadDashboardData();
   } else if (subName === "contacts") {
@@ -284,23 +393,162 @@ function switchMasterSubTab(subName) {
     if (contactsHost && contactsEl) {
       contactsHost.appendChild(contactsEl);
       contactsEl.classList.remove("hidden");
-      contactsHost.classList.remove("hidden");
+      _animateShow(contactsHost);
     }
     if (_contactsDirty) renderContactsTable();
-  } else if (subName === "invalid") {
-    if (invalidEl) invalidEl.classList.remove("hidden");
-    loadMasterDashboard();
+  } else if (subName === "senders") {
+    _animateShow(sendersEl);
+    loadSenders();
+  } else if (subName === "users") {
+    _animateShow(usersEl);
+    loadUsers();
   } else if (subName === "bounced") {
-    if (bouncedEl) bouncedEl.classList.remove("hidden");
+    _animateShow(bouncedEl);
     loadMasterDashboard();
   } else if (subName === "validated") {
-    if (validatedEl) validatedEl.classList.remove("hidden");
+    _animateShow(validatedEl);
     loadMasterDashboard();
   }
   refreshIcons();
 }
 
+function updateMasterSlidingPill() {
+  const pill = document.getElementById("master-sliding-pill");
+  const nav = document.getElementById("master-sub-tabs-nav");
+  if (!pill || !nav) return;
+  const activeBtn = nav.querySelector(".master-sub-btn.is-active");
+  if (!activeBtn || nav.offsetParent === null) {
+    pill.style.opacity = "0";
+    return;
+  }
+  pill.style.width = `${activeBtn.offsetWidth}px`;
+  pill.style.height = `${activeBtn.offsetHeight}px`;
+  pill.style.transform = `translate(${activeBtn.offsetLeft}px, ${activeBtn.offsetTop}px)`;
+  pill.style.opacity = "1";
+}
+
+function updateNavSlidingPill() {
+  const pill = document.getElementById("nav-sliding-pill");
+  const nav = document.getElementById("main-navbar-tabs");
+  if (!pill || !nav) return;
+  const activeBtn = nav.querySelector(".nav-pill-btn.active");
+  if (!activeBtn) {
+    pill.style.opacity = "0";
+    return;
+  }
+  pill.style.width = `${activeBtn.offsetWidth}px`;
+  pill.style.transform = `translateX(${activeBtn.offsetLeft}px)`;
+  pill.style.opacity = "1";
+}
+
+window.addEventListener("resize", () => {
+  updateNavSlidingPill();
+  updateMasterSlidingPill();
+});
+
+let masterUnlocked = false;
+
+let _masterNotifyTimer = null;
+function notifyMasterDashboard(message, options = {}) {
+  const toast = document.getElementById("master-notify-toast");
+  const textEl = document.getElementById("master-notify-text");
+  const dot = document.getElementById("master-notify-dot");
+  const masterBtn = document.getElementById("tab-btn-master");
+  const shouldBlink = options.blink !== false && !/^deleted\b/i.test((message || "").trim());
+  if (textEl) textEl.textContent = message || "Changes saved";
+  if (toast) {
+    toast.classList.remove("hidden", "opacity-0");
+    toast.classList.add("animate-fadeIn");
+  }
+  if (dot) dot.classList.remove("hidden");
+  if (masterBtn) {
+    masterBtn.classList.toggle("master-btn-blink", shouldBlink);
+  }
+  refreshIcons();
+
+  if (_masterNotifyTimer) clearTimeout(_masterNotifyTimer);
+  _masterNotifyTimer = setTimeout(() => {
+    if (toast) toast.classList.add("hidden");
+    if (dot) dot.classList.add("hidden");
+    if (masterBtn) masterBtn.classList.remove("master-btn-blink");
+  }, 3000);
+}
+
+function openMasterLoginModal() {
+  const u = document.getElementById("master-login-username");
+  const p = document.getElementById("master-login-password");
+  const err = document.getElementById("master-login-error");
+  if (u) u.value = "";
+  if (p) p.value = "";
+  if (err) err.classList.add("hidden");
+  const modal = document.getElementById("modal-master-login");
+  if (modal) modal.classList.remove("hidden");
+  refreshIcons();
+  if (u) setTimeout(() => u.focus(), 50);
+}
+
+function closeMasterLoginModal() {
+  const modal = document.getElementById("modal-master-login");
+  if (modal) modal.classList.add("hidden");
+}
+
+async function handleMasterLogin() {
+  const username = (document.getElementById("master-login-username")?.value || "").trim();
+  const password = (document.getElementById("master-login-password")?.value || "").trim();
+  const errBox = document.getElementById("master-login-error");
+  const errMsg = document.getElementById("master-login-error-msg");
+
+  try {
+    const res = await fetch("/api/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, password })
+    });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      authToken = data.token;
+      sessionStorage.setItem("profilent_mail_token", authToken);
+      masterUnlocked = true;
+      closeMasterLoginModal();
+      switchTab("master");
+    } else {
+      if (errMsg) errMsg.textContent = data.detail || "Invalid username or password.";
+      if (errBox) errBox.classList.remove("hidden");
+    }
+  } catch (err) {
+    if (errMsg) errMsg.textContent = "Could not connect to server: " + err.message;
+    if (errBox) errBox.classList.remove("hidden");
+  }
+}
+
 function switchTab(tabName) {
+  if (tabName === "master" && !masterUnlocked) {
+    openMasterLoginModal();
+    return;
+  }
+  if (tabName !== "master") {
+    masterUnlocked = false;
+  }
+  const masterBtn = document.getElementById("tab-btn-master");
+  const backCampBtn = document.getElementById("tab-btn-back-campaign");
+  if (masterBtn && backCampBtn) {
+    if (tabName === "master") {
+      masterBtn.classList.add("hidden");
+      backCampBtn.classList.remove("hidden");
+      backCampBtn.classList.add("active");
+    } else {
+      backCampBtn.classList.add("hidden");
+      backCampBtn.classList.remove("active");
+      masterBtn.classList.remove("hidden");
+    }
+  }
+  const adminNav = document.getElementById("admin-navbar-menu");
+  const adminDrop = document.getElementById("admin-dropdown-menu");
+  if (adminNav) {
+    if (tabName === "master") adminNav.classList.remove("hidden");
+    else adminNav.classList.add("hidden");
+  }
+  if (adminDrop) adminDrop.classList.add("hidden");
   _restoreEmbeddedTabsToMain();
   document.querySelectorAll(".tab-view").forEach(el => el.classList.add("hidden"));
   document.querySelectorAll(".tab-btn").forEach(el => el.classList.remove("active"));
@@ -316,6 +564,7 @@ function switchTab(tabName) {
   if (activeBtn) {
     activeBtn.classList.add("active");
   }
+  requestAnimationFrame(updateNavSlidingPill);
 
   // Close mobile sidebar drawer on selection
   const sidebar = document.getElementById("app-sidebar");
@@ -338,10 +587,40 @@ function getCampaignName() {
   return el ? el.value.trim() : "";
 }
 
+function getLockedSenderMap(excludeCampaignId) {
+  const locked = new Map();
+  if (Array.isArray(campaignItems)) {
+    campaignItems.forEach(c => {
+      if (c.isActive && c.id !== excludeCampaignId && Array.isArray(c.senderIds)) {
+        c.senderIds.forEach(sid => {
+          if (!locked.has(sid)) {
+            locked.set(sid, c.name || "Active Campaign");
+          }
+        });
+      }
+    });
+  }
+  if (Array.isArray(currentScheduledJobs)) {
+    currentScheduledJobs.forEach(j => {
+      if ((j.status === "scheduled" || j.status === "in_progress") && Array.isArray(j.sender_ids)) {
+        const label = `Scheduled: ${j.session_name || j.group_name || j.id}`;
+        j.sender_ids.forEach(sid => {
+          if (!locked.has(sid)) {
+            locked.set(sid, label);
+          }
+        });
+      }
+    });
+  }
+  return locked;
+}
+
 function getSelectedSenderIds() {
-  const checked = Array.from(document.querySelectorAll(".compose-sender-check:checked")).map(cb => cb.value);
+  const checked = Array.from(document.querySelectorAll(".compose-sender-check:checked:not(:disabled)")).map(cb => cb.value);
   if (checked.length > 0) return checked;
-  return currentSenders.length > 0 ? [currentSenders[0].id] : [];
+  const lockedMap = getLockedSenderMap(activeCampaignItemId);
+  const firstUnlocked = currentSenders.find(s => !lockedMap.has(s.id));
+  return firstUnlocked ? [firstUnlocked.id] : [];
 }
 
 function getSenderBatchLimits() {
@@ -357,11 +636,105 @@ function getSenderBatchLimits() {
 }
 
 function toggleAllComposeSenders() {
-  const boxes = Array.from(document.querySelectorAll(".compose-sender-check"));
+  const boxes = Array.from(document.querySelectorAll(".compose-sender-check:not(:disabled)"));
   if (boxes.length === 0) return;
   const allChecked = boxes.every(cb => cb.checked);
   boxes.forEach(cb => { cb.checked = !allChecked; });
+  onComposeSenderCheckChanged();
+}
+
+function toggleSenderDropdown(e) {
+  if (e) e.stopPropagation();
+  const menu = document.getElementById("sender-dropdown-menu");
+  if (menu) menu.classList.toggle("hidden");
+}
+
+document.addEventListener("click", (e) => {
+  const wrapper = document.getElementById("sender-dropdown-wrapper");
+  const menu = document.getElementById("sender-dropdown-menu");
+  if (menu && !menu.classList.contains("hidden") && wrapper && !wrapper.contains(e.target)) {
+    menu.classList.add("hidden");
+  }
+});
+
+function updateComposeSendersSelectedCount() {
+  const badge = document.getElementById("compose-senders-selected-count");
+  const labelEl = document.getElementById("sender-dropdown-label");
+  const checkedBoxes = Array.from(document.querySelectorAll(".compose-sender-check:checked:not(:disabled)"));
+  const count = checkedBoxes.length;
+  if (badge) badge.textContent = `${count} selected`;
+  if (labelEl) {
+    if (count === 0) {
+      labelEl.textContent = "Select available senders...";
+    } else if (count === 1) {
+      const sObj = currentSenders.find(s => s.id === checkedBoxes[0].value);
+      labelEl.textContent = sObj ? (sObj.display_name || sObj.email) : "1 sender selected";
+    } else {
+      const names = checkedBoxes.map(cb => {
+        const sObj = currentSenders.find(s => s.id === cb.value);
+        return sObj ? (sObj.display_name || sObj.email) : cb.value;
+      });
+      labelEl.textContent = names.join(", ");
+    }
+  }
+}
+
+function onComposeSenderCheckChanged() {
+  updateComposeSendersSelectedCount();
   checkSenderPasswordPrompt();
+}
+
+function renderComposeSendersList() {
+  const container = document.getElementById("compose-senders-list");
+  if (!container) return;
+
+  const activeCamp = activeCampaignItemId
+    ? (campaignItems.find(c => c.id === activeCampaignItemId) || (pendingCampaignItem && pendingCampaignItem.id === activeCampaignItemId ? pendingCampaignItem : null))
+    : null;
+  const lockedMap = getLockedSenderMap(activeCampaignItemId);
+  const prevChecked = new Set(Array.from(document.querySelectorAll(".compose-sender-check:checked")).map(cb => cb.value));
+  const prevLimits = {};
+  currentSenders.forEach(s => {
+    const el = document.getElementById(`compose-sender-limit-${s.id}`);
+    if (el && el.value) prevLimits[s.id] = el.value;
+  });
+
+  container.innerHTML = "";
+  const availableSenders = currentSenders.filter(s => !lockedMap.has(s.id));
+
+  if (availableSenders.length === 0) {
+    container.innerHTML = `<div class="px-3 py-2 text-[11px] text-slate-400 text-center">No available senders — all senders are currently in use by active campaigns.</div>`;
+    updateComposeSendersSelectedCount();
+    return;
+  }
+
+  let firstUnlockedAssigned = false;
+
+  availableSenders.forEach(s => {
+    let isChecked = false;
+    if (activeCamp && Array.isArray(activeCamp.senderIds)) {
+      isChecked = activeCamp.senderIds.includes(s.id);
+    } else if (prevChecked.size > 0) {
+      isChecked = prevChecked.has(s.id);
+    } else if (!firstUnlockedAssigned) {
+      isChecked = true;
+      firstUnlockedAssigned = true;
+    }
+
+    const savedLimit = prevLimits[s.id] || "";
+    const row = document.createElement("label");
+    row.className = "flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg hover:bg-blue-50/70 text-xs cursor-pointer transition";
+    row.innerHTML = `
+      <div class="flex items-center space-x-2 min-w-0">
+        <input type="checkbox" class="compose-sender-check rounded text-[#2a94f4]" value="${s.id}" ${isChecked ? "checked" : ""} onchange="onComposeSenderCheckChanged()">
+        <span class="font-medium text-slate-800 truncate">${escapeHtml(s.display_name || s.email)}</span>
+        <span class="text-[10px] text-slate-400 flex-shrink-0">(${s.sent_today || 0}/${s.max_emails})</span>
+      </div>
+      <input type="number" id="compose-sender-limit-${s.id}" value="${savedLimit}" min="1" max="10000" placeholder="Max" title="Set number of mails this sender sends in this campaign" onclick="event.stopPropagation()" class="w-14 bg-white border border-slate-200 rounded-md px-1.5 py-0.5 text-[10px] text-center font-semibold focus:outline-none focus:border-[#2a94f4]">
+    `;
+    container.appendChild(row);
+  });
+  updateComposeSendersSelectedCount();
 }
 
 async function loadSenders() {
@@ -370,35 +743,13 @@ async function loadSenders() {
     if (!res.ok) return;
     currentSenders = await res.json();
 
-    // Populate From multi-sender checkboxes with per-sender mail amount input
-    const container = document.getElementById("compose-senders-list");
-    const prevChecked = new Set(Array.from(document.querySelectorAll(".compose-sender-check:checked")).map(cb => cb.value));
-    const prevLimits = {};
-    currentSenders.forEach(s => {
-      const el = document.getElementById(`compose-sender-limit-${s.id}`);
-      if (el && el.value) prevLimits[s.id] = el.value;
-    });
-    if (container) container.innerHTML = "";
+    renderComposeSendersList();
 
-    currentSenders.forEach((s, idx) => {
-      const isChecked = prevChecked.size > 0 ? prevChecked.has(s.id) : idx === 0;
-      const savedLimit = prevLimits[s.id] || "";
-      if (container) {
-        const label = document.createElement("label");
-        label.className = "inline-flex items-center space-x-1.5 px-3 py-1 rounded-full border border-gray-300 bg-gray-50 hover:bg-blue-50 text-xs cursor-pointer transition";
-        label.innerHTML = `
-          <input type="checkbox" class="compose-sender-check rounded text-[#2a94f4]" value="${s.id}" ${isChecked ? "checked" : ""} onchange="checkSenderPasswordPrompt()">
-          <span class="font-medium text-gray-800">${s.display_name || s.email}</span>
-          <span class="text-[10px] text-gray-500">(${s.sent_today || 0}/${s.max_emails})</span>
-          <input type="number" id="compose-sender-limit-${s.id}" value="${savedLimit}" min="1" max="10000" placeholder="Max" title="Set number of mails this sender sends in this campaign" onclick="event.stopPropagation()" class="w-12 bg-white border border-gray-300 rounded-full px-1.5 py-0.2 text-[10px] text-center font-semibold focus:ring-1 focus:ring-[#2a94f4]">
-        `;
-        container.appendChild(label);
-      }
-    });
-
-    document.getElementById("badge-sender-count").textContent = currentSenders.length;
+    const badge = document.getElementById("badge-sender-count");
+    if (badge) badge.textContent = currentSenders.length;
 
     renderSendersCards();
+    renderCampaignItems();
     checkSenderPasswordPrompt();
   } catch (err) {
     console.error("Failed to load senders:", err);
@@ -528,6 +879,8 @@ function openAddSenderModal() {
   document.getElementById("sender-modal-sent-folder").value = "INBOX.Sent";
   document.getElementById("sender-modal-max").value = "200";
   document.getElementById("sender-modal-password").value = "";
+  const sigInp = document.getElementById("sender-modal-signature");
+  if (sigInp) sigInp.value = "";
   document.getElementById("sender-test-feedback").classList.add("hidden");
   document.getElementById("modal-sender").classList.remove("hidden");
 }
@@ -546,6 +899,8 @@ function openEditSenderModal(senderId) {
   document.getElementById("sender-modal-sent-folder").value = s.sent_folder || "INBOX.Sent";
   document.getElementById("sender-modal-max").value = s.max_emails || 200;
   document.getElementById("sender-modal-password").value = "";
+  const sigInp = document.getElementById("sender-modal-signature");
+  if (sigInp) sigInp.value = s.signature || "";
   document.getElementById("sender-test-feedback").classList.add("hidden");
   document.getElementById("modal-sender").classList.remove("hidden");
 }
@@ -565,6 +920,7 @@ async function saveSenderFromModal() {
   const sent_folder = document.getElementById("sender-modal-sent-folder").value.trim();
   const max_emails = parseInt(document.getElementById("sender-modal-max").value) || 200;
   const password = document.getElementById("sender-modal-password").value.trim();
+  const signature = (document.getElementById("sender-modal-signature")?.value || "").trim();
 
   if (!email || !email.includes("@")) {
     alert("Please enter a valid email address.");
@@ -572,7 +928,7 @@ async function saveSenderFromModal() {
   }
 
   const payload = {
-    email, display_name, smtp_server, smtp_port, imap_server, imap_port, sent_folder, max_emails
+    email, display_name, smtp_server, smtp_port, imap_server, imap_port, sent_folder, max_emails, signature
   };
   if (password) payload.password = password;
 
@@ -766,16 +1122,48 @@ async function loadDraft() {
     if (!res.ok) return;
     const draft = await res.json();
     document.getElementById("compose-subject").value = draft.subject || "";
-    document.getElementById("compose-body").value = draft.body || "";
+    setComposeBodyValue(draft.body || "");
     document.getElementById("compose-signature").value = draft.signature || "";
   } catch (err) {
     console.error("Failed to load draft:", err);
   }
 }
 
+function getComposeBodyValue() {
+  const el = document.getElementById("compose-body");
+  if (!el) return "";
+  return el.tagName === "TEXTAREA" ? el.value : el.innerHTML;
+}
+
+function setComposeBodyValue(val) {
+  const el = document.getElementById("compose-body");
+  if (!el) return;
+  const text = val || "";
+  if (el.tagName === "TEXTAREA") {
+    el.value = text;
+  } else {
+    const hasHtml = /<(p|div|br|b|strong|i|em|u|s|strike|ul|ol|li|a|span|font)\b/i.test(text);
+    el.innerHTML = hasHtml ? text : escapeHtml(text).replace(/\r?\n/g, "<br>");
+  }
+}
+
+async function discardCurrentDraft() {
+  if (!(await showCustomConfirm("Clear subject and message body for this draft?", "DISCARD DRAFT?", "DISCARD"))) return;
+  const subj = document.getElementById("compose-subject");
+  if (subj) subj.value = "";
+  setComposeBodyValue("");
+  currentValidatedResults = null;
+  const valPanel = document.getElementById("compose-validation-results");
+  if (valPanel) valPanel.classList.add("hidden");
+  const valBtn = document.getElementById("btn-validate-send");
+  if (valBtn) valBtn.classList.remove("hidden");
+  syncActiveCampaignFromInputs();
+  setComposeStepUI(1);
+}
+
 async function saveCurrentDraft() {
   const subject = document.getElementById("compose-subject").value;
-  const body = document.getElementById("compose-body").value;
+  const body = getComposeBodyValue();
   const signature = document.getElementById("compose-signature").value;
 
   try {
@@ -785,7 +1173,13 @@ async function saveCurrentDraft() {
       body: JSON.stringify({ subject, body, signature })
     });
     if (res.ok) {
+      if (pendingCampaignItem && pendingCampaignItem.id === activeCampaignItemId) {
+        campaignItems.unshift(pendingCampaignItem);
+        pendingCampaignItem = null;
+      }
+      syncActiveCampaignFromInputs();
       alert("Draft saved successfully.");
+      notifyMasterDashboard(`Saved "${getCampaignName() || "Campaign"}"`);
     }
   } catch (err) {
     alert("Failed to save draft: " + err.message);
@@ -793,34 +1187,26 @@ async function saveCurrentDraft() {
 }
 
 function formatDoc(cmd, val = null) {
-  const textarea = document.getElementById("compose-body");
-  const start = textarea.selectionStart;
-  const end = textarea.selectionEnd;
-  const selectedText = textarea.value.substring(start, end);
-
-  let replacement = "";
-  if (cmd === "bold") replacement = `**${selectedText || 'bold text'}**`;
-  else if (cmd === "italic") replacement = `*${selectedText || 'italic text'}*`;
-  else if (cmd === "underline") replacement = `<u>${selectedText || 'underlined text'}</u>`;
-  else if (cmd === "insertUnorderedList") replacement = `\n- ${selectedText || 'List item'}`;
-  else if (cmd === "insertOrderedList") replacement = `\n1. ${selectedText || 'List item'}`;
-  else if (cmd === "removeFormat") replacement = selectedText.replace(/[*_<u><\/u>]/g, '');
-
-  if (replacement) {
-    textarea.setRangeText(replacement, start, end, 'select');
-    textarea.focus();
-  }
+  const editor = document.getElementById("compose-body");
+  if (!editor) return;
+  editor.focus();
+  document.execCommand(cmd, false, val);
+  syncActiveCampaignFromInputs();
 }
 
 function insertLinkPrompt() {
   const url = prompt("Enter link URL (e.g. https://profilent.digital):", "https://");
   if (!url) return;
-  const textarea = document.getElementById("compose-body");
-  const start = textarea.selectionStart;
-  const end = textarea.selectionEnd;
-  const selectedText = textarea.value.substring(start, end) || url;
-  textarea.setRangeText(`[${selectedText}](${url})`, start, end, 'select');
-  textarea.focus();
+  const editor = document.getElementById("compose-body");
+  if (!editor) return;
+  editor.focus();
+  const sel = window.getSelection();
+  if (sel && sel.rangeCount > 0 && !sel.isCollapsed) {
+    document.execCommand("createLink", false, url);
+  } else {
+    document.execCommand("insertHTML", false, `<a href="${escapeHtml(url)}" target="_blank" style="color:#2a94f4;text-decoration:underline;">${escapeHtml(url)}</a>`);
+  }
+  syncActiveCampaignFromInputs();
 }
 
 function insertTag(field, tag) {
@@ -830,12 +1216,13 @@ function insertTag(field, tag) {
     const end = el.selectionEnd;
     el.setRangeText(tag, start, end, 'end');
     el.focus();
+    syncActiveCampaignFromInputs();
   } else {
     const el = document.getElementById("compose-body");
-    const start = el.selectionStart;
-    const end = el.selectionEnd;
-    el.setRangeText(tag, start, end, 'end');
+    if (!el) return;
     el.focus();
+    document.execCommand("insertText", false, tag);
+    syncActiveCampaignFromInputs();
   }
 }
 
@@ -848,51 +1235,21 @@ let allTimezones = [];
 let uploadedCsvData = null;
 
 function setReceiverMode(mode) {
-  currentReceiverMode = mode;
-  const btnGroup = document.getElementById("btn-mode-group");
-  const btnMultiple = document.getElementById("btn-mode-multiple");
-  const btnSingle = document.getElementById("btn-mode-single");
-
+  currentReceiverMode = "group";
   const groupBox = document.getElementById("receiver-group-box");
-  const multipleBox = document.getElementById("receiver-multiple-box");
-  const singleBox = document.getElementById("receiver-single-box");
-
   const groupActions = document.getElementById("group-quick-actions");
-  const multipleActions = document.getElementById("multiple-quick-actions");
-
-  const baseBtn = "px-3.5 py-1 rounded-full inline-flex items-center space-x-1.5 whitespace-nowrap transition";
-  const idleBtn = `${baseBtn} text-gray-600 hover:text-gray-900`;
-  const activeBtn = `${baseBtn} bg-white text-[#2a94f4] font-semibold`;
-
-  if (btnGroup) btnGroup.className = idleBtn;
-  if (btnMultiple) btnMultiple.className = idleBtn;
-  if (btnSingle) btnSingle.className = idleBtn;
-
-  [groupBox, multipleBox, singleBox, groupActions, multipleActions].forEach(el => {
-    if (el) el.classList.add("hidden");
-  });
-
-  if (mode === "group") {
-    if (btnGroup) btnGroup.className = activeBtn;
-    if (groupBox) groupBox.classList.remove("hidden");
-    if (groupActions) groupActions.classList.remove("hidden");
-  } else if (mode === "multiple") {
-    if (btnMultiple) btnMultiple.className = activeBtn;
-    if (multipleBox) multipleBox.classList.remove("hidden");
-    if (multipleActions) multipleActions.classList.remove("hidden");
-    updateMultipleCount();
-  } else {
-    if (btnSingle) btnSingle.className = activeBtn;
-    if (singleBox) singleBox.classList.remove("hidden");
-  }
+  if (groupBox) groupBox.classList.remove("hidden");
+  if (groupActions) groupActions.classList.remove("hidden");
 }
 
-document.getElementById("multiple-to-textarea").addEventListener("input", updateMultipleCount);
+const _multiToTextareaEl = document.getElementById("multiple-to-textarea");
+if (_multiToTextareaEl) _multiToTextareaEl.addEventListener("input", updateMultipleCount);
 
 function updateMultipleCount() {
-  const text = document.getElementById("multiple-to-textarea").value;
-  const emails = parseEmailList(text);
+  const ta = document.getElementById("multiple-to-textarea");
   const badge = document.getElementById("multiple-count-badge");
+  if (!ta || !badge) return;
+  const emails = parseEmailList(ta.value);
   badge.textContent = `${emails.length} recipients`;
   if (emails.length > 50) {
     badge.className = "font-semibold text-rose-600 bg-rose-50 px-2 py-0.5 rounded border border-rose-200";
@@ -905,6 +1262,54 @@ function parseEmailList(rawText) {
   if (!rawText) return [];
   const tokens = rawText.split(/[\r\n,;]+/).map(s => s.trim().toLowerCase()).filter(s => s && s.includes("@"));
   return Array.from(new Set(tokens));
+}
+
+async function handleMultipleFileUpload(input) {
+  const file = input && input.files ? input.files[0] : null;
+  if (!file) return;
+  const ext = (file.name.split(".").pop() || "").toLowerCase();
+  const emailRegex = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
+  let extracted = [];
+
+  try {
+    if (ext === "xlsx" || ext === "xls") {
+      if (typeof XLSX === "undefined") {
+        showCustomAlert("Excel parser is still loading. Please try again in a moment.", "LOADING");
+        return;
+      }
+      const buf = await file.arrayBuffer();
+      const wb = XLSX.read(buf, { type: "array" });
+      wb.SheetNames.forEach(name => {
+        const sheet = wb.Sheets[name];
+        const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "" });
+        rows.forEach(row => {
+          row.forEach(cell => {
+            const matches = String(cell || "").match(emailRegex);
+            if (matches) extracted.push(...matches.map(e => e.trim().toLowerCase()));
+          });
+        });
+      });
+    } else {
+      const text = await file.text();
+      const matches = text.match(emailRegex);
+      if (matches) extracted = matches.map(e => e.trim().toLowerCase());
+    }
+
+    const textarea = document.getElementById("multiple-to-textarea");
+    const existing = textarea ? parseEmailList(textarea.value) : [];
+    const merged = Array.from(new Set([...existing, ...extracted]));
+    if (textarea) {
+      textarea.value = merged.join("\n");
+      updateMultipleCountBadge();
+    }
+    if (extracted.length === 0) {
+      showCustomAlert(`No valid email addresses found in "${file.name}".`, "NO EMAILS FOUND");
+    }
+  } catch (err) {
+    showCustomAlert("Could not read file: " + err.message, "UPLOAD ERROR");
+  } finally {
+    input.value = "";
+  }
 }
 
 function getSelectedRecipients() {
@@ -986,7 +1391,7 @@ async function openPreviewModal() {
   });
 
   const subject = document.getElementById("compose-subject").value;
-  const body = document.getElementById("compose-body").value;
+  const body = getComposeBodyValue();
   const signature = document.getElementById("compose-signature").value;
 
   try {
@@ -1018,10 +1423,37 @@ function closePreviewModal() {
 // SENDING EXECUTION PATHS (Direct vs Validated)
 // ==========================================
 
+let bouncedEmailSet = new Set();
+
+async function loadBouncedSet() {
+  try {
+    const res = await fetch("/api/bounced-set", { headers: getAuthHeaders() });
+    if (res.ok) {
+      const data = await res.json();
+      bouncedEmailSet = new Set((data.emails || []).map(e => String(e).trim().toLowerCase()));
+    }
+  } catch (e) {}
+}
+
 // PATH 1: Direct Sent (Right directly to sent & saved in Dashboard)
 async function triggerDirectSend() {
   let recipients = getSelectedRecipients();
   if (!recipients) return;
+
+  if (bouncedEmailSet.size === 0) await loadBouncedSet();
+
+  // Automatically reject previously bounced emails for faster execution & zero redundancy
+  let bouncedRejectedCount = 0;
+  if (bouncedEmailSet.size > 0) {
+    const nonBounced = recipients.filter(r => !bouncedEmailSet.has((r.email || "").trim().toLowerCase()));
+    bouncedRejectedCount = recipients.length - nonBounced.length;
+    recipients = nonBounced;
+  }
+
+  if (recipients.length === 0) {
+    showCustomAlert("All selected recipient emails were previously bounced and are automatically rejected.", "BOUNCED EMAILS REJECTED");
+    return;
+  }
 
   // Exclude any emails already flagged as invalid by the validator
   let excludedCount = 0;
@@ -1049,7 +1481,10 @@ async function triggerDirectSend() {
     senderIds.forEach(id => { senderPasswords[id] = pwdVal; });
   }
 
-  const skippedNote = excludedCount > 0 ? ` (${excludedCount} invalid email(s) excluded)` : "";
+  const notes = [];
+  if (bouncedRejectedCount > 0) notes.push(`${bouncedRejectedCount} bounced rejected`);
+  if (excludedCount > 0) notes.push(`${excludedCount} invalid excluded`);
+  const skippedNote = notes.length > 0 ? ` (${notes.join(", ")})` : "";
   const promptMsg = dryRun
     ? `Run DRY RUN simulation for ${recipients.length} recipient(s) using ${senderIds.length} sender(s)?${skippedNote}`
     : `Send DIRECT emails to ${recipients.length} recipient(s) using ${senderIds.length} sender(s)?${skippedNote}`;
@@ -1067,14 +1502,37 @@ async function triggerDirectSend() {
 
 // PATH 2: Email Validator -> Valid / Invalid -> Sent Validated
 async function triggerValidateThenSend() {
-  const recipients = getSelectedRecipients();
+  let recipients = getSelectedRecipients();
   if (!recipients) return;
+
+  if (bouncedEmailSet.size === 0) await loadBouncedSet();
+  if (bouncedEmailSet.size > 0) {
+    const nonBounced = recipients.filter(r => !bouncedEmailSet.has((r.email || "").trim().toLowerCase()));
+    const bouncedRejectedCount = recipients.length - nonBounced.length;
+    recipients = nonBounced;
+    if (recipients.length === 0) {
+      showCustomAlert("All selected recipient emails were previously bounced and are automatically rejected.", "BOUNCED EMAILS REJECTED");
+      return;
+    }
+    if (bouncedRejectedCount > 0) {
+      notifyMasterDashboard(`Rejected ${bouncedRejectedCount} bounced email(s)`);
+    }
+  }
 
   const panel = document.getElementById("compose-validation-results");
   const tbody = document.getElementById("tbody-inline-validation");
   const validPill = document.getElementById("val-pill-valid");
   const invalidPill = document.getElementById("val-pill-invalid");
   const sendBtn = document.getElementById("btn-text-send-validated");
+  const valBtn = document.getElementById("btn-validate-send");
+  const origValBtnHtml = valBtn ? valBtn.innerHTML : "";
+
+  if (valBtn) {
+    valBtn.disabled = true;
+    valBtn.classList.add("opacity-70", "cursor-wait");
+    valBtn.innerHTML = `<i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i><span>Validating...</span>`;
+    refreshIcons();
+  }
 
   panel.classList.remove("hidden");
   tbody.innerHTML = `<tr><td colspan="3" class="px-3 py-4 text-center text-gray-500">Checking DNS MX records & RFC syntax...</td></tr>`;
@@ -1091,69 +1549,98 @@ async function triggerValidateThenSend() {
     (data.valid_emails || []).forEach(v => validatedInvalidEmails.delete((v.email || "").trim().toLowerCase()));
     (data.invalid_emails || []).forEach(v => validatedInvalidEmails.add((v.email || "").trim().toLowerCase()));
 
-    validPill.textContent = `${data.valid_count} Valid`;
-    invalidPill.textContent = `${data.invalid_count} Invalid`;
-    sendBtn.textContent = `Sent the Validated Mail (${data.valid_count})`;
+    if (validPill) validPill.textContent = `${data.valid_count} Valid`;
+    if (invalidPill) invalidPill.textContent = `${data.invalid_count} Invalid`;
+    const proceedBtn = document.getElementById("btn-proceed-to-draft");
+    if (sendBtn) sendBtn.textContent = `Open Draft (${data.valid_count})`;
+    if (proceedBtn) proceedBtn.classList.toggle("hidden", !(data.valid_count > 0));
 
     tbody.innerHTML = "";
-    data.all_results.forEach(item => {
-      const tr = document.createElement("tr");
-      tr.innerHTML = `
-        <td class="px-3 py-2 font-mono ${item.is_valid ? 'text-gray-900' : 'text-red-700 font-semibold'}">${item.email}</td>
-        <td class="px-3 py-2">
-          <span class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold ${item.is_valid ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}">
-            ${item.is_valid ? 'VALID' : 'INVALID'}
-          </span>
-        </td>
-        <td class="px-3 py-2 text-gray-500">${item.reason} ${item.mx_records.length ? '(' + item.mx_records.join(', ') + ')' : ''}</td>
-      `;
-      tbody.appendChild(tr);
-    });
-
-    // Commit validated emails to DB + separate Validated Group, remove invalid from source group & save to Master Dashboard
-    let activeGroupId = null;
-    let activeGroupName = null;
-    if (currentReceiverMode === "group") {
-      activeGroupId = document.getElementById("compose-group-select").value || null;
-      const g = allGroups.find(x => x.id === activeGroupId);
-      if (g) activeGroupName = g.name;
+    const validOnlyResults = (data.all_results || []).filter(item => item.is_valid);
+    if (validOnlyResults.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="3" class="px-3 py-4 text-center text-slate-500">All invalid emails were removed. No valid emails remain.</td></tr>`;
+    } else {
+      validOnlyResults.forEach(item => {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+          <td class="px-3 py-2 font-mono text-gray-900">${item.email}</td>
+          <td class="px-3 py-2">
+            <span class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-emerald-100 text-emerald-800">
+              VALID
+            </span>
+          </td>
+          <td class="px-3 py-2 text-gray-500">${item.reason} ${item.mx_records.length ? '(' + item.mx_records.join(', ') + ')' : ''}</td>
+        `;
+        tbody.appendChild(tr);
+      });
     }
 
-    await fetch("/api/validate/commit", {
-      method: "POST",
-      headers: getAuthHeaders(),
-      body: JSON.stringify({
-        group_id: activeGroupId,
-        group_name: activeGroupName,
-        campaign_name: getCampaignName() || activeGroupName || "Validated Campaign",
-        contacts: recipients,
-        valid_emails: data.valid_emails || [],
-        invalid_emails: data.invalid_emails || []
-      })
-    });
+    if (panel) {
+      setTimeout(() => panel.scrollIntoView({ behavior: "smooth", block: "nearest" }), 60);
+    }
+    if (valBtn && data.valid_count > 0) {
+      valBtn.classList.add("hidden");
+    }
 
-    await loadGroups();
-    if (activeGroupId) {
-      const sel = document.getElementById("compose-group-select");
-      if (sel && allGroups.some(x => x.id === activeGroupId)) {
-        sel.value = activeGroupId;
-        onGroupSelected(activeGroupId);
+    // Commit validated emails to DB + separate Validated Group in background without blocking Draft UI
+    (async () => {
+      try {
+        let activeGroupId = null;
+        let activeGroupName = null;
+        if (currentReceiverMode === "group") {
+          activeGroupId = document.getElementById("compose-group-select").value || null;
+          const g = allGroups.find(x => x.id === activeGroupId);
+          if (g) activeGroupName = g.name;
+        }
+
+        await fetch("/api/validate/commit", {
+          method: "POST",
+          headers: getAuthHeaders(),
+          body: JSON.stringify({
+            group_id: activeGroupId,
+            group_name: activeGroupName,
+            campaign_name: getCampaignName() || activeGroupName || "Validated Campaign",
+            contacts: recipients,
+            valid_emails: data.valid_emails || [],
+            invalid_emails: data.invalid_emails || []
+          })
+        });
+
+        await loadGroups();
+        if (activeGroupId) {
+          const sel = document.getElementById("compose-group-select");
+          if (sel && allGroups.some(x => x.id === activeGroupId)) {
+            sel.value = activeGroupId;
+            onGroupSelected(activeGroupId);
+          }
+        }
+        if (currentReceiverMode === "multiple" && (data.invalid_emails || []).length > 0) {
+          const validEmails = (data.valid_emails || []).map(v => v.email);
+          document.getElementById("multiple-to-textarea").value = validEmails.join("\n");
+          updateMultipleCount();
+        }
+        loadDashboardData();
+      } catch (bgErr) {
+        console.warn("Background validation commit warning:", bgErr);
       }
-    }
-    if (currentReceiverMode === "multiple" && (data.invalid_emails || []).length > 0) {
-      const validEmails = (data.valid_emails || []).map(v => v.email);
-      document.getElementById("multiple-to-textarea").value = validEmails.join("\n");
-      updateMultipleCount();
-    }
-    loadDashboardData();
+    })();
 
   } catch (err) {
     tbody.innerHTML = `<tr><td colspan="3" class="px-3 py-4 text-center text-red-500">Validation failed: ${err.message}</td></tr>`;
+  } finally {
+    if (valBtn) {
+      valBtn.disabled = false;
+      valBtn.classList.remove("opacity-70", "cursor-wait");
+      valBtn.innerHTML = origValBtnHtml;
+      refreshIcons();
+    }
   }
 }
 
 function closeValidationPanel() {
   document.getElementById("compose-validation-results").classList.add("hidden");
+  const valBtn = document.getElementById("btn-validate-send");
+  if (valBtn) valBtn.classList.remove("hidden");
 }
 
 async function proceedSendValidatedOnly() {
@@ -1220,7 +1707,7 @@ function downloadValidationCSV() {
 
 async function initiateSendingJob({ type, recipients, senderIds, senderPasswords, dryRun }) {
   const subject = document.getElementById("compose-subject").value;
-  const body = document.getElementById("compose-body").value;
+  const body = getComposeBodyValue();
   const signature = document.getElementById("compose-signature").value;
   const pauseSeconds = getPauseSeconds();
   const sendTiming = document.getElementById("compose-send-timing").value;
@@ -1232,6 +1719,15 @@ async function initiateSendingJob({ type, recipients, senderIds, senderPasswords
     groupId = document.getElementById("compose-group-select").value;
     const g = allGroups.find(x => x.id === groupId);
     if (g) groupName = g.name;
+  }
+
+  const lockedMap = getLockedSenderMap(activeCampaignItemId);
+  const conflictingSid = (senderIds || []).find(sid => lockedMap.has(sid));
+  if (conflictingSid) {
+    const sObj = currentSenders.find(x => x.id === conflictingSid);
+    const sLabel = sObj ? (sObj.display_name || sObj.email) : conflictingSid;
+    showCustomAlert(`Sender "${sLabel}" is already in use by "${lockedMap.get(conflictingSid)}". Please select another sender or deactivate that campaign first.`, "SENDER ALREADY IN USE");
+    return;
   }
 
   // If Scheduled Mode selected by user
@@ -1266,6 +1762,23 @@ async function initiateSendingJob({ type, recipients, senderIds, senderPasswords
       });
       const data = await res.json();
       if (res.ok && data.success) {
+        if (pendingCampaignItem && pendingCampaignItem.id === activeCampaignItemId) {
+          campaignItems.unshift(pendingCampaignItem);
+          pendingCampaignItem = null;
+        }
+        if (activeCampaignItemId) {
+          const campItem = campaignItems.find(c => c.id === activeCampaignItemId);
+          if (campItem) {
+            campItem.isActive = true;
+            campItem.senderIds = [...senderIds];
+            campItem.scheduledJobId = data.job?.id || null;
+            saveCampaignItemsToStorage();
+            renderCampaignItems();
+          }
+        }
+        const modal = document.getElementById("modal-campaign-compose");
+        if (modal) modal.classList.add("hidden");
+        notifyMasterDashboard(`Scheduled "${campaignName || 'Campaign'}"`);
         alert(`✅ Email Dispatch Scheduled Successfully!\nScheduled for: ${scheduledTime} (${timezone})\nTarget: ${groupName || recipients.length + ' recipients'}`);
         await loadScheduledJobs();
         switchTab("dashboard");
@@ -1369,9 +1882,11 @@ function pollSendingStatus(sessionId, total) {
           </div>
         `).join("");
         logsTerminal.scrollTop = logsTerminal.scrollHeight;
+      } else if (st.error) {
+        logsTerminal.innerHTML = `<div class="text-rose-300">[ERROR] ${st.error}</div>`;
       }
 
-      if (st.status === "completed" || st.status === "partial" || st.status === "failed") {
+      if (st.status === "completed" || st.status === "partial" || st.status === "failed" || st.status === "error") {
         clearInterval(activePollingInterval);
         closeBtn.classList.remove("hidden");
         loadDashboardData();
@@ -1394,11 +1909,15 @@ function closeProgressModal() {
 // ==========================================
 async function loadDashboardData() {
   try {
-    const [statsRes, sessionsRes, suppRes] = await Promise.all([
-      fetch("/api/dashboard/stats", { headers: getAuthHeaders() }),
-      fetch("/api/dashboard/sessions", { headers: getAuthHeaders() }),
-      fetch("/api/master/suppression", { headers: getAuthHeaders() })
-    ]);
+    const scope = (masterUnlocked && authToken) ? "all" : "user";
+    const reqs = [
+      fetch(`/api/dashboard/stats?scope=${scope}`, { headers: getAuthHeaders() }),
+      fetch(`/api/dashboard/sessions?scope=${scope}`, { headers: getAuthHeaders() })
+    ];
+    if (authToken && masterUnlocked) {
+      reqs.push(fetch("/api/master/suppression", { headers: getAuthHeaders() }));
+    }
+    const [statsRes, sessionsRes, suppRes] = await Promise.all(reqs);
 
     if (statsRes.ok) {
       const stats = await statsRes.json();
@@ -1425,6 +1944,290 @@ async function loadDashboardData() {
     }
   } catch (err) {
     console.error("Error loading dashboard data:", err);
+  }
+}
+
+async function refreshMasterAll(btn) {
+  const icon = btn ? btn.querySelector("svg, i") : null;
+  const label = btn ? btn.querySelector("span") : null;
+  if (btn) btn.disabled = true;
+  if (icon) icon.classList.add("animate-spin");
+  if (label) label.textContent = "Refreshing...";
+  try {
+    await Promise.all([
+      loadMasterDashboard(),
+      loadSenders(),
+      loadContacts(),
+      loadGroups(),
+      loadDashboardData(),
+      loadScheduledJobs()
+    ]);
+    if (label) label.textContent = "Refreshed";
+    setTimeout(() => {
+      if (label) label.textContent = "Refresh All";
+    }, 1200);
+  } catch (err) {
+    console.error("Refresh All failed:", err);
+    if (label) label.textContent = "Refresh All";
+  } finally {
+    if (icon) icon.classList.remove("animate-spin");
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function refreshCampaignResults(btn) {
+  const icon = btn ? btn.querySelector("svg, i") : null;
+  const label = btn ? btn.querySelector("span") : null;
+  if (btn) btn.disabled = true;
+  if (icon) icon.classList.add("animate-spin");
+  if (label) label.textContent = "Refreshing...";
+  try {
+    await Promise.all([loadDashboardData(), loadSenders()]);
+  } catch (err) {
+    console.error("Refresh failed:", err);
+  } finally {
+    if (icon) icon.classList.remove("animate-spin");
+    if (label) label.textContent = "Refresh";
+    if (btn) btn.disabled = false;
+  }
+}
+
+let currentUsers = [];
+
+async function loadUsers() {
+  try {
+    const res = await fetch("/api/users", { headers: getAuthHeaders() });
+    if (!res.ok) return;
+    currentUsers = await res.json();
+    const badge = document.getElementById("badge-users-count");
+    if (badge) badge.textContent = currentUsers.length;
+    renderUsersTable();
+  } catch (err) {
+    console.error("Failed to load users:", err);
+  }
+}
+
+function renderUsersTable() {
+  const tbody = document.getElementById("master-users-table-body");
+  if (!tbody) return;
+  if (!currentUsers || currentUsers.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="6" class="px-4 py-6 text-center text-gray-400">No users found.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = currentUsers.map(u => {
+    const isAdminUser = u.id === "u-admin";
+    return `
+      <tr class="hover:bg-slate-50/70">
+        <td class="px-4 py-2.5">
+          <button type="button" onclick="openUserDetailsModal('${u.id}')" class="text-left group cursor-pointer">
+            <div class="font-semibold text-gray-900 group-hover:text-[#2a94f4] transition">${escapeHtml(u.full_name || u.username)}</div>
+            <div class="text-[11px] text-gray-500 font-mono">@${escapeHtml(u.username)}${u.email ? ' &bull; ' + escapeHtml(u.email) : ''}</div>
+          </button>
+        </td>
+        <td class="px-4 py-2.5">
+          <span class="inline-flex px-2 py-0.5 rounded-full text-[10px] font-semibold ${u.role === 'Admin' ? 'bg-indigo-100 text-indigo-800' : 'bg-slate-100 text-slate-700'}">
+            ${escapeHtml(u.role || 'User')}
+          </span>
+        </td>
+        <td class="px-4 py-2.5 text-center">
+          <span class="inline-flex px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-blue-50 text-[#2a94f4]">${u.campaigns_working ?? 0}</span>
+        </td>
+        <td class="px-4 py-2.5 text-center">
+          <span class="inline-flex px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700">${u.campaigns_made ?? 0}</span>
+        </td>
+        <td class="px-4 py-2.5 text-center">
+          <span class="inline-flex px-2 py-0.5 rounded-full text-[10px] font-semibold ${u.is_active ? 'bg-emerald-100 text-emerald-800' : 'bg-gray-100 text-gray-500'}">
+            ${u.is_active ? 'ACTIVE' : 'INACTIVE'}
+          </span>
+        </td>
+        <td class="px-4 py-2.5 text-right space-x-1.5 whitespace-nowrap">
+          <button type="button" onclick="openUserDetailsModal('${u.id}')" class="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg text-[11px] font-medium transition cursor-pointer">Details</button>
+          <button type="button" onclick="openUserModal('${u.id}')" class="px-2.5 py-1 bg-slate-100 hover:bg-blue-50 text-slate-700 hover:text-[#2a94f4] rounded-lg text-[11px] font-medium transition cursor-pointer">Edit</button>
+          ${isAdminUser ? '' : `<button type="button" onclick="deleteUserById('${u.id}')" class="px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-600 rounded-lg text-[11px] font-medium transition cursor-pointer">Delete</button>`}
+        </td>
+      </tr>
+    `;
+  }).join("");
+}
+
+async function openUserDetailsModal(userId) {
+  const modal = document.getElementById("modal-user-details");
+  const tbody = document.getElementById("user-details-campaigns-body");
+  if (!modal || !tbody) return;
+
+  tbody.innerHTML = `<tr><td colspan="5" class="px-4 py-6 text-center text-slate-400">Loading user campaign data...</td></tr>`;
+  modal.classList.remove("hidden");
+  refreshIcons();
+
+  try {
+    const res = await fetch(`/api/users/${userId}/details`, { headers: getAuthHeaders() });
+    if (!res.ok) throw new Error("Failed to fetch user details");
+    const data = await res.json();
+    const u = data.user || {};
+    const sessions = data.sessions || [];
+    const jobs = data.scheduled_jobs || [];
+
+    const setEl = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+    setEl("user-details-title", u.full_name || u.username || "User Details");
+    setEl("user-details-subtitle", `@${u.username || ""}${u.email ? " • " + u.email : ""}`);
+    setEl("user-details-role-status", `${u.role || "User"} • ${u.is_active ? "Active" : "Inactive"}`);
+    setEl("user-details-working", u.campaigns_working ?? 0);
+    setEl("user-details-made", u.campaigns_made ?? 0);
+    setEl("user-details-created", (u.created_at || "-").slice(0, 10));
+
+    const editBtn = document.getElementById("btn-user-details-edit");
+    const delBtn = document.getElementById("btn-user-details-delete");
+    if (editBtn) editBtn.onclick = () => { closeUserDetailsModal(); openUserModal(u.id); };
+    if (delBtn) {
+      delBtn.classList.toggle("hidden", u.id === "u-admin");
+      delBtn.onclick = async () => { closeUserDetailsModal(); await deleteUserById(u.id); };
+    }
+
+    const totalRecords = sessions.length + jobs.length;
+    setEl("user-details-campaigns-count", `${totalRecords} campaign(s)`);
+
+    if (totalRecords === 0) {
+      tbody.innerHTML = `<tr><td colspan="5" class="px-4 py-6 text-center text-slate-400">No campaigns found for this user yet.</td></tr>`;
+      return;
+    }
+
+    const jobRows = jobs.map(j => `
+      <tr class="hover:bg-purple-50/40">
+        <td class="px-3 py-2 font-semibold text-slate-800">${escapeHtml(j.session_name)} <span class="text-[10px] text-purple-600 font-normal">(Scheduled)</span></td>
+        <td class="px-3 py-2 text-slate-600">${escapeHtml(j.group_name || "-")}</td>
+        <td class="px-3 py-2 text-center font-mono">0 / ${j.recipients_count || 0}</td>
+        <td class="px-3 py-2 text-center"><span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-purple-100 text-purple-800">${escapeHtml((j.status || "scheduled").toUpperCase())}</span></td>
+        <td class="px-3 py-2 text-slate-500 font-mono text-[11px]">${escapeHtml(j.scheduled_time_str || "-")}</td>
+      </tr>
+    `).join("");
+
+    const sessRows = sessions.map(s => `
+      <tr class="hover:bg-slate-50/70">
+        <td class="px-3 py-2 font-semibold text-slate-800">${escapeHtml(s.name || s.id)}</td>
+        <td class="px-3 py-2 text-slate-600">${escapeHtml(s.sender_email || "-")}${s.group_name ? ' &bull; ' + escapeHtml(s.group_name) : ''}</td>
+        <td class="px-3 py-2 text-center font-mono"><span class="text-emerald-700 font-semibold">${s.sent_count || 0}</span> / ${s.total_recipients || 0}</td>
+        <td class="px-3 py-2 text-center"><span class="px-2 py-0.5 rounded-full text-[10px] font-semibold ${s.status === 'completed' ? 'bg-emerald-100 text-emerald-800' : (s.status === 'in_progress' ? 'bg-blue-100 text-blue-800' : 'bg-rose-100 text-rose-800')}">${escapeHtml((s.status || "completed").toUpperCase())}</span></td>
+        <td class="px-3 py-2 text-slate-500 font-mono text-[11px]">${escapeHtml((s.created_at || "-").slice(0, 16).replace("T", " "))}</td>
+      </tr>
+    `).join("");
+
+    tbody.innerHTML = jobRows + sessRows;
+  } catch (err) {
+    tbody.innerHTML = `<tr><td colspan="5" class="px-4 py-6 text-center text-rose-500">${escapeHtml(err.message)}</td></tr>`;
+  }
+}
+
+function closeUserDetailsModal() {
+  const modal = document.getElementById("modal-user-details");
+  if (modal) modal.classList.add("hidden");
+}
+
+function openUserModal(userId) {
+  const modal = document.getElementById("modal-user-form");
+  const titleEl = document.getElementById("modal-user-form-title");
+  const idEl = document.getElementById("user-form-id");
+  const fullEl = document.getElementById("user-form-fullname");
+  const userEl = document.getElementById("user-form-username");
+  const emailEl = document.getElementById("user-form-email");
+  const roleEl = document.getElementById("user-form-role");
+  const pwdEl = document.getElementById("user-form-password");
+  const pwdHint = document.getElementById("user-form-pwd-hint");
+  const activeEl = document.getElementById("user-form-active");
+
+  if (!modal) return;
+  const existing = userId ? currentUsers.find(u => u.id === userId) : null;
+  if (existing) {
+    if (titleEl) titleEl.textContent = `Edit User: ${existing.username}`;
+    if (idEl) idEl.value = existing.id;
+    if (fullEl) fullEl.value = existing.full_name || "";
+    if (userEl) userEl.value = existing.username || "";
+    if (emailEl) emailEl.value = existing.email || "";
+    if (roleEl) roleEl.value = existing.role || "User";
+    if (pwdEl) pwdEl.value = "";
+    if (pwdHint) pwdHint.textContent = "(leave blank to keep current)";
+    if (activeEl) activeEl.checked = existing.is_active !== false;
+  } else {
+    if (titleEl) titleEl.textContent = "Add User";
+    if (idEl) idEl.value = "";
+    if (fullEl) fullEl.value = "";
+    if (userEl) userEl.value = "";
+    if (emailEl) emailEl.value = "";
+    if (roleEl) roleEl.value = "User";
+    if (pwdEl) pwdEl.value = "";
+    if (pwdHint) pwdHint.textContent = "*";
+    if (activeEl) activeEl.checked = true;
+  }
+  modal.classList.remove("hidden");
+  refreshIcons();
+}
+
+function closeUserModal() {
+  const modal = document.getElementById("modal-user-form");
+  if (modal) modal.classList.add("hidden");
+}
+
+async function saveUserForm() {
+  const id = document.getElementById("user-form-id")?.value.trim();
+  const full_name = document.getElementById("user-form-fullname")?.value.trim() || "";
+  const username = document.getElementById("user-form-username")?.value.trim() || "";
+  const email = document.getElementById("user-form-email")?.value.trim() || "";
+  const role = document.getElementById("user-form-role")?.value || "User";
+  const password = document.getElementById("user-form-password")?.value || "";
+  const is_active = !!document.getElementById("user-form-active")?.checked;
+
+  if (!username) {
+    alert("Username is required.");
+    return;
+  }
+  if (!id && !password) {
+    alert("Password is required for a new user.");
+    return;
+  }
+
+  const payload = { username, full_name, email, role, is_active };
+  if (password) payload.password = password;
+
+  const btn = document.getElementById("btn-save-user");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch(id ? `/api/users/${id}` : "/api/users", {
+      method: id ? "PUT" : "POST",
+      headers: getAuthHeaders(),
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      closeUserModal();
+      await loadUsers();
+      notifyMasterDashboard(id ? `Updated user "${username}"` : `Added user "${username}"`);
+    } else {
+      alert(data.detail || "Failed to save user.");
+    }
+  } catch (err) {
+    alert("Error saving user: " + err.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function deleteUserById(userId) {
+  const u = currentUsers.find(x => x.id === userId);
+  const label = u ? u.username : userId;
+  if (!(await showCustomConfirm(`Delete user "${label}"?`, "DELETE USER?", "DELETE"))) return;
+  try {
+    const res = await fetch(`/api/users/${userId}`, {
+      method: "DELETE",
+      headers: getAuthHeaders()
+    });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      await loadUsers();
+      notifyMasterDashboard(`Deleted user "${label}"`, { blink: false });
+    } else {
+      alert(data.detail || "Failed to delete user.");
+    }
+  } catch (err) {
+    alert("Error deleting user: " + err.message);
   }
 }
 
@@ -1460,6 +2263,10 @@ function renderMasterOverview(data) {
   setTxt("master-invalid-count", s.invalid_count ?? 0);
   setTxt("master-bounced-count", s.bounced_count ?? 0);
   setTxt("master-scheduled-badge", `${s.scheduled_jobs_count ?? 0} Scheduled`);
+  setTxt("ov-validated-count", s.validated_count ?? 0);
+  setTxt("ov-invalid-count", s.invalid_count ?? 0);
+  setTxt("ov-bounced-count", s.bounced_count ?? 0);
+  setTxt("ov-scheduled-count", s.scheduled_jobs_count ?? 0);
 
   // Mongo & Ngrok pills
   const mongoPill = document.getElementById("master-mongo-pill");
@@ -1540,60 +2347,259 @@ function renderMasterOverview(data) {
   renderMasterSuppressionTable(data);
 }
 
+let _masterSuppressionCache = { invalid: [], bounced: [], validated: [] };
+let _activeMasterLogContext = null;
+
+function _groupMasterEmails(list, defaultSource, timeKey) {
+  const map = new Map();
+  (list || []).forEach(item => {
+    const grp = (item.source || defaultSource || "General").trim();
+    if (!map.has(grp)) {
+      map.set(grp, { groupName: grp, items: [], lastAt: item[timeKey] || "" });
+    }
+    const entry = map.get(grp);
+    entry.items.push(item);
+    if ((item[timeKey] || "") > entry.lastAt) {
+      entry.lastAt = item[timeKey] || "";
+    }
+  });
+  return Array.from(map.values());
+}
+
+function _renderGroupedMasterRows(tbody, groups, category, badgeClass) {
+  if (!tbody) return;
+  if (groups.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="4" class="px-4 py-5 text-center text-gray-400">No ${category} emails recorded yet.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = groups.map(g => {
+    const encGroup = encodeURIComponent(g.groupName);
+    return `
+      <tr class="hover:bg-gray-50 transition">
+        <td class="px-4 py-2.5 font-semibold text-gray-900">
+          <div class="flex items-center space-x-2">
+            <i data-lucide="folder" class="w-3.5 h-3.5 text-[#2a94f4] flex-shrink-0"></i>
+            <span>${escapeHtml(g.groupName)}</span>
+          </div>
+        </td>
+        <td class="px-4 py-2.5 text-center">
+          <span class="inline-flex px-2.5 py-0.5 rounded-full text-[11px] font-bold ${badgeClass}">${g.items.length} emails</span>
+        </td>
+        <td class="px-4 py-2.5 font-mono text-gray-400 text-[11px]">${escapeHtml(g.lastAt || "-")}</td>
+        <td class="px-4 py-2.5 text-right whitespace-nowrap">
+          <div class="inline-flex items-center space-x-1.5">
+            <button onclick="openMasterGroupLog('${category}', '${encGroup}')" class="px-2.5 py-1 bg-blue-50 hover:bg-blue-100 text-[#2a94f4] rounded-md text-xs font-semibold inline-flex items-center space-x-1 border border-blue-200 transition" title="View Group Email Log">
+              <i data-lucide="file-text" class="w-3.5 h-3.5"></i>
+              <span>Log</span>
+            </button>
+            <button onclick="downloadMasterGroupCSV('${category}', '${encGroup}')" class="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-md text-xs font-medium inline-flex items-center space-x-1 transition" title="Download Group CSV">
+              <i data-lucide="download" class="w-3.5 h-3.5"></i>
+            </button>
+            <button onclick="deleteMasterGroup('${category}', '${encGroup}')" class="px-2 py-1 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded-md text-xs font-medium inline-flex items-center transition" title="Delete Group">
+              <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+            </button>
+          </div>
+        </td>
+      </tr>
+    `;
+  }).join("");
+  refreshIcons(tbody);
+}
+
 function renderMasterSuppressionTable(supp) {
-  const invBody = document.getElementById("master-invalid-table-body");
   const bncBody = document.getElementById("master-bounced-table-body");
   const valBody = document.getElementById("master-validated-table-body");
-  const invBadge = document.getElementById("badge-invalid-count");
   const bncBadge = document.getElementById("badge-bounced-count");
   const navMasterBadge = document.getElementById("badge-master-count");
 
-  const invalids = supp.invalid_emails || [];
   const bounced = supp.bounced_emails || [];
   const validated = supp.validated_emails || [];
+  _masterSuppressionCache = { invalid: [], bounced: bounced, validated: validated };
 
-  if (navMasterBadge) navMasterBadge.textContent = invalids.length + bounced.length;
-  if (invBadge) invBadge.textContent = `${invalids.length} Invalid`;
+  const totalDb = bounced.length + validated.length;
+  const updateProgressCard = (prefix, count, label) => {
+    const pct = totalDb > 0 ? Math.round((count / totalDb) * 100) : 0;
+    const pctEl = document.getElementById(`${prefix}-pct`);
+    const subEl = document.getElementById(`${prefix}-sub`);
+    const barEl = document.getElementById(`${prefix}-bar`);
+    if (pctEl) pctEl.textContent = `${pct}%`;
+    if (subEl) subEl.textContent = `${count} of ${totalDb} tracked in database (${label})`;
+    if (barEl) barEl.style.width = `${pct}%`;
+  };
+  updateProgressCard("master-bounced", bounced.length, "Suppressed permanently");
+  updateProgressCard("master-validated", validated.length, "Verified in DB");
+
+  if (navMasterBadge) navMasterBadge.textContent = bounced.length;
   if (bncBadge) bncBadge.textContent = `${bounced.length} Bounced`;
 
-  if (invBody) {
-    invBody.innerHTML = invalids.length === 0
-      ? `<tr><td colspan="4" class="px-4 py-4 text-center text-gray-400">No invalid emails recorded yet.</td></tr>`
-      : invalids.map(x => `
-        <tr class="hover:bg-gray-50">
-          <td class="px-4 py-2 font-mono font-medium text-gray-900">${x.email}</td>
-          <td class="px-4 py-2 text-gray-600">${x.source || 'Email Validator'}</td>
-          <td class="px-4 py-2 text-gray-500 max-w-xs truncate" title="${x.reason || ''}">${x.reason || 'Invalid email'}</td>
-          <td class="px-4 py-2 text-right font-mono text-gray-400">${x.recorded_at || ''}</td>
-        </tr>
-      `).join("");
-  }
+  _renderGroupedMasterRows(bncBody, _groupMasterEmails(bounced, "SMTP Bounce Suppression", "bounced_at"), "bounced", "bg-rose-100 text-rose-800");
+  _renderGroupedMasterRows(valBody, _groupMasterEmails(validated, "Email Validator", "validated_at"), "validated", "bg-emerald-100 text-emerald-800");
 
-  if (bncBody) {
-    bncBody.innerHTML = bounced.length === 0
-      ? `<tr><td colspan="3" class="px-4 py-4 text-center text-gray-400">No bounced emails recorded yet.</td></tr>`
-      : bounced.map(x => `
-        <tr class="hover:bg-gray-50">
-          <td class="px-4 py-2 font-mono font-medium text-rose-700">${x.email}</td>
-          <td class="px-4 py-2 text-gray-500 max-w-md truncate" title="${x.reason || ''}">${x.reason || 'Bounced / rejected'}</td>
-          <td class="px-4 py-2 text-right font-mono text-gray-400">${x.bounced_at || ''}</td>
-        </tr>
-      `).join("");
-  }
-
-  if (valBody) {
-    if (validated.length === 0) {
-      valBody.innerHTML = `<tr><td colspan="4" class="px-4 py-4 text-center text-gray-400">No validated emails recorded yet.</td></tr>`;
-    } else {
-      valBody.innerHTML = validated.map(v => `
-        <tr class="hover:bg-gray-50">
-          <td class="px-4 py-2 font-mono font-medium text-gray-900">${v.email}</td>
-          <td class="px-4 py-2 text-gray-600">${v.source || 'Email Validator'}</td>
-          <td class="px-4 py-2 text-gray-500 font-mono text-[11px]">${(v.mx_records || []).join(', ') || 'Verified'}</td>
-          <td class="px-4 py-2 text-right font-mono text-gray-400">${v.validated_at || ''}</td>
-        </tr>
-      `).join("");
+  if (_activeMasterLogContext) {
+    const modal = document.getElementById("modal-master-group-log");
+    if (modal && !modal.classList.contains("hidden")) {
+      openMasterGroupLog(_activeMasterLogContext.category, encodeURIComponent(_activeMasterLogContext.groupName));
     }
+  }
+}
+
+function openMasterGroupLog(category, encodedGroupName) {
+  const groupName = decodeURIComponent(encodedGroupName);
+  _activeMasterLogContext = { category, groupName };
+
+  const defaultSource = category === "bounced" ? "SMTP Bounce Suppression" : "Email Validator";
+  const all = _masterSuppressionCache[category] || [];
+  const items = all.filter(x => ((x.source || defaultSource).trim()) === groupName);
+
+  const titleEl = document.getElementById("master-group-log-title");
+  const subEl = document.getElementById("master-group-log-subtitle");
+  const col2El = document.getElementById("master-group-log-col2");
+  const tbody = document.getElementById("master-group-log-tbody");
+
+  const catLabel = category === "invalid" ? "Invalid Emails" : category === "bounced" ? "Bounced Emails" : "Validated Emails";
+  if (titleEl) titleEl.textContent = `${groupName} — ${catLabel}`;
+  if (subEl) subEl.textContent = `${items.length} email(s) in this group`;
+  if (col2El) col2El.textContent = category === "validated" ? "MX Mail Servers" : "Reason";
+
+  if (tbody) {
+    if (items.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="4" class="px-4 py-6 text-center text-gray-400">No emails remaining in this group.</td></tr>`;
+    } else {
+      tbody.innerHTML = items.map(x => {
+        const detail = category === "validated"
+          ? ((x.mx_records || []).join(", ") || "Verified")
+          : (x.reason || (category === "bounced" ? "Bounced / rejected" : "Invalid email"));
+        const ts = x.recorded_at || x.bounced_at || x.validated_at || "";
+        return `
+          <tr class="hover:bg-gray-50">
+            <td class="px-4 py-2 font-mono font-medium text-gray-900">${escapeHtml(x.email)}</td>
+            <td class="px-4 py-2 text-gray-600 max-w-xs truncate" title="${escapeHtml(detail)}">${escapeHtml(detail)}</td>
+            <td class="px-4 py-2 text-right font-mono text-gray-400">${escapeHtml(ts)}</td>
+            <td class="px-4 py-2 text-right">
+              <button onclick="deleteSingleMasterEmail('${category}', '${encodeURIComponent(x.email)}')" class="text-rose-500 hover:text-rose-700 text-xs font-medium">Delete</button>
+            </td>
+          </tr>
+        `;
+      }).join("");
+    }
+  }
+
+  const modal = document.getElementById("modal-master-group-log");
+  if (modal) modal.classList.remove("hidden");
+  refreshIcons();
+}
+
+function closeMasterGroupLogModal() {
+  _activeMasterLogContext = null;
+  const modal = document.getElementById("modal-master-group-log");
+  if (modal) modal.classList.add("hidden");
+}
+
+function downloadActiveMasterGroupCSV() {
+  if (!_activeMasterLogContext) return;
+  downloadMasterGroupCSV(_activeMasterLogContext.category, encodeURIComponent(_activeMasterLogContext.groupName));
+}
+
+function downloadMasterGroupCSV(category, encodedGroupName) {
+  const groupName = decodeURIComponent(encodedGroupName);
+  const defaultSource = category === "bounced" ? "SMTP Bounce Suppression" : "Email Validator";
+  const list = (_masterSuppressionCache[category] || []).filter(x => ((x.source || defaultSource).trim()) === groupName);
+  _exportMasterCSV(category, list, `${category}_${groupName.replace(/[^a-z0-9_-]+/gi, "_")}.csv`);
+}
+
+function downloadMasterEmailsCSV(category) {
+  const list = _masterSuppressionCache[category] || [];
+  _exportMasterCSV(category, list, `${category}_emails.csv`);
+}
+
+function _exportMasterCSV(category, list, filename) {
+  if (!list || list.length === 0) {
+    showCustomAlert(`No ${category} emails to download.`, "EMPTY LIST");
+    return;
+  }
+  const csvEsc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  let headers = [];
+  let rows = [];
+  if (category === "invalid") {
+    headers = ["Email Address", "Source / Group", "Reason", "Recorded At"];
+    rows = list.map(x => [x.email, x.source || "Email Validator", x.reason || "Invalid email", x.recorded_at || ""]);
+  } else if (category === "bounced") {
+    headers = ["Email Address", "Source / Group", "Bounce Reason", "Bounced At"];
+    rows = list.map(x => [x.email, x.source || "SMTP Bounce Suppression", x.reason || "Bounced / rejected", x.bounced_at || ""]);
+  } else {
+    headers = ["Email Address", "Source / Group", "MX Mail Servers", "Validated At"];
+    rows = list.map(v => [v.email, v.source || "Email Validator", (v.mx_records || []).join("; ") || "Verified", v.validated_at || ""]);
+  }
+  const csvContent = [headers.map(csvEsc).join(","), ...rows.map(r => r.map(csvEsc).join(","))].join("\r\n");
+  const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+async function deleteMasterGroup(category, encodedGroupName) {
+  const groupName = decodeURIComponent(encodedGroupName);
+  const defaultSource = category === "bounced" ? "SMTP Bounce Suppression" : "Email Validator";
+  const items = (_masterSuppressionCache[category] || []).filter(x => ((x.source || defaultSource).trim()) === groupName);
+  if (items.length === 0) return;
+  if (!(await showCustomConfirm(`Delete all ${items.length} email(s) in group "${groupName}"?`, "DELETE GROUP?", "DELETE"))) return;
+  try {
+    await Promise.all(items.map(x =>
+      fetch(`/api/master/emails/${category}/${encodeURIComponent(x.email)}`, {
+        method: "DELETE",
+        headers: getAuthHeaders()
+      })
+    ));
+    await Promise.all([loadMasterDashboard(), loadDashboardData()]);
+  } catch (err) {
+    showCustomAlert("Failed to delete group: " + err.message, "ERROR");
+  }
+}
+
+async function deleteSingleMasterEmail(category, encodedEmail) {
+  const email = decodeURIComponent(encodedEmail);
+  if (!(await showCustomConfirm(`Delete "${email}" from ${category} emails?`, "DELETE EMAIL?", "DELETE"))) return;
+  try {
+    const res = await fetch(`/api/master/emails/${category}/${encodeURIComponent(email)}`, {
+      method: "DELETE",
+      headers: getAuthHeaders()
+    });
+    if (res.ok) {
+      await Promise.all([loadMasterDashboard(), loadDashboardData()]);
+    } else {
+      const d = await res.json().catch(() => ({}));
+      showCustomAlert(d.detail || "Failed to delete email.", "ERROR");
+    }
+  } catch (err) {
+    showCustomAlert("Delete failed: " + err.message, "ERROR");
+  }
+}
+
+async function deleteAllMasterEmails(category) {
+  const list = _masterSuppressionCache[category] || [];
+  if (list.length === 0) {
+    showCustomAlert(`No ${category} emails to delete.`, "EMPTY LIST");
+    return;
+  }
+  if (!(await showCustomConfirm(`Delete all ${list.length} ${category} email(s)? This cannot be undone.`, "DELETE ALL?", "DELETE ALL"))) return;
+  try {
+    const res = await fetch(`/api/master/emails/${category}`, {
+      method: "DELETE",
+      headers: getAuthHeaders()
+    });
+    if (res.ok) {
+      await Promise.all([loadMasterDashboard(), loadDashboardData()]);
+    } else {
+      const d = await res.json().catch(() => ({}));
+      showCustomAlert(d.detail || "Failed to clear emails.", "ERROR");
+    }
+  } catch (err) {
+    showCustomAlert("Delete failed: " + err.message, "ERROR");
   }
 }
 
@@ -2113,7 +3119,7 @@ function toggleScheduleOptions() {
     }
   } else {
     banner.classList.add("hidden");
-    label.textContent = "Direct Sent";
+    label.textContent = "Sent";
   }
 }
 
@@ -2310,6 +3316,61 @@ async function deleteGroupById(groupId) {
 // ==========================================
 // CSV UPLOAD & FIELD MAPPING
 // ==========================================
+function toggleQuickNewGroupBox(forceState) {
+  const box = document.getElementById("quick-new-group-box");
+  if (!box) return;
+  const shouldShow = typeof forceState === "boolean" ? forceState : box.classList.contains("hidden");
+  box.classList.toggle("hidden", !shouldShow);
+  if (shouldShow) {
+    const nameEl = document.getElementById("quick-new-group-name");
+    if (nameEl) setTimeout(() => nameEl.focus(), 40);
+  }
+}
+
+async function createQuickGroupFromCompose() {
+  const nameEl = document.getElementById("quick-new-group-name");
+  const emailsEl = document.getElementById("quick-new-group-emails");
+  const btn = document.getElementById("btn-create-quick-group");
+  const name = (nameEl?.value || "").trim();
+  if (!name) {
+    alert("Please enter a group name.");
+    return;
+  }
+
+  const rawEmails = (emailsEl?.value || "").trim();
+  const contacts = rawEmails
+    ? rawEmails.split(/[\s,;]+/).map(e => e.trim()).filter(e => e.includes("@")).map(email => ({ email, first_name: "", company_name: "" }))
+    : [];
+
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch("/api/groups", {
+      method: "POST",
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ name, contacts })
+    });
+    const data = await res.json();
+    if (res.ok && data.success && data.group) {
+      if (nameEl) nameEl.value = "";
+      if (emailsEl) emailsEl.value = "";
+      toggleQuickNewGroupBox(false);
+      await loadGroups();
+      const sel = document.getElementById("compose-group-select");
+      if (sel) {
+        sel.value = data.group.id;
+        onGroupSelected(data.group.id);
+      }
+      notifyMasterDashboard(`Created group "${data.group.name}"`);
+    } else {
+      alert(data.detail || "Failed to create group.");
+    }
+  } catch (err) {
+    alert("Error creating group: " + err.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 function openCsvMappingModal() {
   document.getElementById("mapping-group-name").value = `Group ${allGroups.length + 1}`;
   document.getElementById("mapping-csv-file").value = "";
@@ -2499,12 +3560,36 @@ async function saveMappedGroup() {
 // ==========================================
 // SCHEDULED DISPATCH QUEUE
 // ==========================================
+let currentScheduledJobs = [];
+
 async function loadScheduledJobs() {
   try {
     const res = await fetch("/api/scheduled-jobs", { headers: getAuthHeaders() });
     if (!res.ok) return;
     const jobs = await res.json();
-    renderScheduledJobs(jobs);
+    currentScheduledJobs = Array.isArray(jobs) ? jobs : [];
+    if (Array.isArray(campaignItems)) {
+      let changed = false;
+      campaignItems.forEach(c => {
+        if (c.scheduledJobId) {
+          const job = currentScheduledJobs.find(j => j.id === c.scheduledJobId);
+          if (!job || (job.status !== "scheduled" && job.status !== "in_progress")) {
+            c.isActive = false;
+            c.scheduledJobId = null;
+            changed = true;
+          } else if (!c.isActive) {
+            c.isActive = true;
+            changed = true;
+          }
+        }
+      });
+      if (changed) {
+        saveCampaignItemsToStorage();
+        renderCampaignItems();
+      }
+    }
+    renderScheduledJobs(currentScheduledJobs);
+    renderComposeSendersList();
   } catch (err) {
     console.error("Failed to load scheduled jobs:", err);
   }
@@ -2605,19 +3690,41 @@ function closeFollowUpModal() {
   document.getElementById("modal-follow-up").classList.add("hidden");
 }
 
+function setFollowUpDays(days) {
+  const daysEl = document.getElementById("follow-up-days");
+  if (daysEl) daysEl.value = days;
+  updateFollowUpSchedulePreview();
+}
+
+function getComputedFollowUpDateTime() {
+  const days = Math.max(0, parseInt(document.getElementById("follow-up-days")?.value || "0", 10) || 0);
+  const timeVal = document.getElementById("follow-up-time")?.value || "10:00";
+  const target = new Date();
+  target.setDate(target.getDate() + days);
+  const yyyy = target.getFullYear();
+  const mm = String(target.getMonth() + 1).padStart(2, "0");
+  const dd = String(target.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}T${timeVal}`;
+}
+
+function updateFollowUpSchedulePreview() {
+  const preview = document.getElementById("follow-up-schedule-preview");
+  if (!preview) return;
+  const days = Math.max(0, parseInt(document.getElementById("follow-up-days")?.value || "0", 10) || 0);
+  const timeVal = document.getElementById("follow-up-time")?.value || "10:00";
+  const tz = document.getElementById("follow-up-schedule-timezone")?.value || "UTC";
+  const dt = getComputedFollowUpDateTime().replace("T", " at ");
+  preview.textContent = `Will send in ${days} day(s) — ${dt} (${tz})`;
+}
+
 function toggleFollowUpSchedule(val) {
   const row = document.getElementById("follow-up-schedule-row");
   const label = document.getElementById("btn-follow-up-label");
-  const timeInput = document.getElementById("follow-up-schedule-time");
 
   if (val === "schedule") {
     row.classList.remove("hidden");
     label.textContent = "Schedule Follow-Up";
-    if (!timeInput.value) {
-      const d = new Date();
-      d.setDate(d.getDate() + 3); // 3 days follow-up default
-      timeInput.value = d.toISOString().slice(0, 16);
-    }
+    updateFollowUpSchedulePreview();
   } else {
     row.classList.add("hidden");
     label.textContent = "Dispatch Follow-Up Now";
@@ -2642,7 +3749,12 @@ async function dispatchFollowUpAction() {
 
   const timing = document.getElementById("follow-up-timing").value;
   const schedule = timing === "schedule";
-  const scheduled_time = schedule ? document.getElementById("follow-up-schedule-time").value : null;
+  const timeInputVal = document.getElementById("follow-up-time")?.value;
+  if (schedule && !timeInputVal) {
+    alert("Please select the send time for the follow-up.");
+    return;
+  }
+  const scheduled_time = schedule ? getComputedFollowUpDateTime() : null;
   const timezone = schedule ? document.getElementById("follow-up-schedule-timezone").value : "UTC";
 
   if (!subject) {
@@ -2705,9 +3817,18 @@ function escapeHtml(str) {
     .replace(/'/g, "&#39;");
 }
 
+function getCampaignStorageKey() {
+  const uname = (currentLoggedInUser && currentLoggedInUser.username) ? currentLoggedInUser.username.trim().toLowerCase() : "admin";
+  return `${CAMPAIGN_ITEMS_STORAGE_KEY}_${uname}`;
+}
+
 function loadCampaignItems() {
   try {
-    const raw = localStorage.getItem(CAMPAIGN_ITEMS_STORAGE_KEY);
+    const key = getCampaignStorageKey();
+    let raw = localStorage.getItem(key);
+    if (!raw && key === `${CAMPAIGN_ITEMS_STORAGE_KEY}_admin`) {
+      raw = localStorage.getItem(CAMPAIGN_ITEMS_STORAGE_KEY);
+    }
     campaignItems = raw ? JSON.parse(raw) : [];
     if (!Array.isArray(campaignItems)) campaignItems = [];
   } catch (e) {
@@ -2719,28 +3840,57 @@ function loadCampaignItems() {
 
 function saveCampaignItemsToStorage() {
   try {
-    localStorage.setItem(CAMPAIGN_ITEMS_STORAGE_KEY, JSON.stringify(campaignItems));
+    localStorage.setItem(getCampaignStorageKey(), JSON.stringify(campaignItems));
   } catch (e) {}
 }
 
 function createNewCampaignItem() {
-  const num = campaignItems.length + 1;
-  const newItem = {
+  const modal = document.getElementById("modal-campaign-name-prompt");
+  const inp = document.getElementById("prompt-campaign-name-input");
+  if (!modal || !inp) return;
+  inp.value = `Campaign ${campaignItems.length + 1}`;
+  modal.classList.remove("hidden");
+  refreshIcons();
+  setTimeout(() => {
+    inp.focus();
+    inp.select();
+  }, 50);
+}
+
+function closeCampaignNamePrompt() {
+  const modal = document.getElementById("modal-campaign-name-prompt");
+  if (modal) modal.classList.add("hidden");
+}
+
+let pendingCampaignItem = null;
+
+function confirmCreateCampaignName() {
+  const inp = document.getElementById("prompt-campaign-name-input");
+  const campName = (inp?.value || "").trim();
+  if (!campName) {
+    alert("Please enter a campaign name.");
+    return;
+  }
+  closeCampaignNamePrompt();
+
+  const lockedMap = getLockedSenderMap(null);
+  const firstUnlocked = currentSenders.find(s => !lockedMap.has(s.id));
+  pendingCampaignItem = {
     id: "camp-" + Date.now(),
-    name: `Campaign ${num}`,
-    subject: document.getElementById("compose-subject")?.value || "Hi {first_name}, can we connect?",
-    body: document.getElementById("compose-body")?.value || "",
-    signature: document.getElementById("compose-signature")?.value || "",
+    name: campName,
+    subject: "",
+    body: "",
+    signature: "",
+    senderIds: firstUnlocked ? [firstUnlocked.id] : [],
+    isActive: false,
     created_at: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
   };
-  campaignItems.unshift(newItem);
-  saveCampaignItemsToStorage();
-  renderCampaignItems();
-  openCampaignComposeModal(newItem.id);
+  activeCampaignItemId = pendingCampaignItem.id;
+  openCampaignComposeModal(pendingCampaignItem.id);
 }
 
 function openCampaignComposeModal(id) {
-  const item = campaignItems.find(c => c.id === id);
+  const item = campaignItems.find(c => c.id === id) || (pendingCampaignItem && pendingCampaignItem.id === id ? pendingCampaignItem : null);
   if (item) {
     activeCampaignItemId = item.id;
     const nameEl = document.getElementById("sidebar-campaign-name");
@@ -2751,10 +3901,19 @@ function openCampaignComposeModal(id) {
 
     if (nameEl) nameEl.value = item.name || "";
     if (subjEl) subjEl.value = item.subject || "";
-    if (bodyEl) bodyEl.value = item.body || "";
-    if (sigEl && item.signature !== undefined && item.signature !== "") sigEl.value = item.signature;
+    setComposeBodyValue(item.body || "");
+    if (sigEl) sigEl.value = item.signature || "";
     if (titleEl) titleEl.textContent = item.name || "Campaign Composer";
   }
+
+  renderComposeSendersList();
+  checkSenderPasswordPrompt();
+  currentValidatedResults = null;
+  const valPanel = document.getElementById("compose-validation-results");
+  if (valPanel) valPanel.classList.add("hidden");
+  const valBtn = document.getElementById("btn-validate-send");
+  if (valBtn) valBtn.classList.remove("hidden");
+  setComposeStepUI(1);
 
   const modal = document.getElementById("modal-campaign-compose");
   if (modal) {
@@ -2764,11 +3923,287 @@ function openCampaignComposeModal(id) {
   refreshIcons();
 }
 
+function setComposeStepUI(step) {
+  const setupEl = document.getElementById("compose-step-setup");
+  const draftEl = document.getElementById("compose-step-draft");
+  const previewEl = document.getElementById("compose-step-preview");
+  const footerStep1 = document.getElementById("compose-footer-step1");
+  const footerStep2 = document.getElementById("compose-footer-step2");
+  const footerStep3 = document.getElementById("compose-footer-step3");
+  const headerDraftActions = document.getElementById("compose-header-draft-actions");
+  const badgeEl = document.getElementById("compose-step-badge");
+  const valPanel = document.getElementById("compose-validation-results");
+  const schedBanner = document.getElementById("schedule-options-banner");
+
+  const isSetup = step === 1;
+  const isDraft = step === 2;
+  const isPreview = step === 3;
+
+  const modalCard = document.getElementById("modal-campaign-compose-card");
+  if (modalCard) {
+    modalCard.classList.toggle("max-w-3xl", isSetup);
+    modalCard.classList.toggle("max-w-5xl", isDraft);
+    modalCard.classList.toggle("max-w-4xl", isPreview);
+  }
+  if (setupEl) setupEl.classList.toggle("hidden", !isSetup);
+  if (schedBanner) {
+    const timingVal = document.getElementById("compose-send-timing")?.value || "schedule";
+    if (isPreview && timingVal === "schedule") {
+      if (typeof toggleScheduleOptions === "function") toggleScheduleOptions();
+    } else {
+      schedBanner.classList.add("hidden");
+    }
+  }
+  if (valPanel) {
+    if (!isSetup) {
+      valPanel.classList.add("hidden");
+    } else if (currentValidatedResults) {
+      valPanel.classList.remove("hidden");
+    } else {
+      valPanel.classList.add("hidden");
+    }
+  }
+  if (isDraft) {
+    const sigEl = document.getElementById("compose-signature");
+    const sigDisplay = document.getElementById("compose-signature-display");
+    const selIds = getSelectedSenderIds();
+    const selectedSenders = selIds.map(id => currentSenders.find(s => s.id === id)).filter(Boolean);
+    const firstSig = selectedSenders.length ? (selectedSenders[0].signature || "").trim() : "";
+    if (sigEl) sigEl.value = firstSig;
+    if (sigDisplay) {
+      if (selectedSenders.length === 0) {
+        sigDisplay.innerHTML = `<div class="px-3 py-2.5 text-slate-400 italic">No sender selected.</div>`;
+      } else if (selectedSenders.length === 1) {
+        const s = selectedSenders[0];
+        const sigText = (s.signature || "").trim();
+        sigDisplay.innerHTML = sigText
+          ? `<div class="px-3 py-2.5 whitespace-pre-wrap text-slate-700">${escapeHtml(sigText)}</div>`
+          : `<div class="px-3 py-2.5 text-slate-400 italic">No signature configured for ${escapeHtml(s.display_name || s.email)} (set it in Admin &rarr; Senders).</div>`;
+      } else {
+        const colsClass = selectedSenders.length === 2 ? "sm:grid-cols-2" : "sm:grid-cols-2 lg:grid-cols-3";
+        sigDisplay.innerHTML = `<div class="grid grid-cols-1 ${colsClass} divide-y sm:divide-y-0 sm:divide-x divide-slate-200/80">${selectedSenders.map(s => {
+          const sigText = (s.signature || "").trim();
+          const bodyHtml = sigText
+            ? `<div class="whitespace-pre-wrap text-slate-700">${escapeHtml(sigText)}</div>`
+            : `<div class="italic text-slate-400">No signature configured</div>`;
+          return `<div class="px-3.5 py-2.5 space-y-1"><div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">${escapeHtml(s.email || s.display_name)}</div>${bodyHtml}</div>`;
+        }).join("")}</div>`;
+      }
+    }
+  }
+  if (draftEl) {
+    if (isDraft) {
+      draftEl.classList.remove("hidden", "draft-reveal-in");
+      void draftEl.offsetWidth;
+      draftEl.classList.add("draft-reveal-in");
+    } else {
+      draftEl.classList.add("hidden");
+      draftEl.classList.remove("draft-reveal-in");
+    }
+  }
+  if (previewEl) {
+    if (isPreview) {
+      previewEl.classList.remove("hidden", "draft-reveal-in");
+      void previewEl.offsetWidth;
+      previewEl.classList.add("draft-reveal-in");
+    } else {
+      previewEl.classList.add("hidden");
+      previewEl.classList.remove("draft-reveal-in");
+    }
+  }
+  if (footerStep1) footerStep1.classList.toggle("hidden", !isSetup);
+  if (footerStep2) footerStep2.classList.toggle("hidden", !isDraft);
+  if (footerStep3) footerStep3.classList.toggle("hidden", !isPreview);
+  if (headerDraftActions) headerDraftActions.classList.toggle("hidden", isSetup);
+  if (badgeEl) {
+    badgeEl.textContent = isPreview
+      ? "Step 3 · Final Preview & Send"
+      : (isDraft ? "Step 2 · Draft" : "Step 1 · Setup & Validate");
+  }
+  refreshIcons();
+}
+
+function goToComposeStep(step) {
+  if (step === 2) {
+    const senderIds = getSelectedSenderIds();
+    if (!senderIds || senderIds.length === 0) {
+      alert("Please select at least one sender account before composing.");
+      return;
+    }
+    const recipients = getSelectedRecipients();
+    if (!recipients) return;
+  }
+  if (step === 3) {
+    const subject = (document.getElementById("compose-subject")?.value || "").trim();
+    const bodyRaw = (getComposeBodyValue() || "").trim();
+    const bodyText = bodyRaw.replace(/<[^>]+>/g, "").trim();
+    if (!subject) {
+      alert("Please enter an email subject before continuing.");
+      return;
+    }
+    if (!bodyText) {
+      alert("Please enter your email message before continuing.");
+      return;
+    }
+    const sig = document.getElementById("compose-signature")?.value || "";
+    const campName = getCampaignName() || "Untitled Campaign";
+    const senderNames = getSelectedSenderIds().map(id => {
+      const s = currentSenders.find(x => x.id === id);
+      return s ? (s.display_name || s.email) : id;
+    });
+    const sel = document.getElementById("compose-group-select");
+    const grp = allGroups.find(g => g.id === (sel ? sel.value : null));
+    const validCount = currentValidatedResults ? currentValidatedResults.valid_count : (grp ? grp.contact_count : 0);
+
+    const setEl = (id, txt) => { const el = document.getElementById(id); if (el) el.textContent = txt; };
+    setEl("final-preview-campaign", campName);
+    setEl("final-preview-senders", senderNames.join(", ") || "None");
+    setEl("final-preview-recipients", `${grp ? grp.name : "Group"} (${validCount} valid)`);
+    setEl("final-preview-subject", subject);
+
+    const bodyEl = document.getElementById("final-preview-body");
+    if (bodyEl) {
+      bodyEl.innerHTML = bodyRaw;
+    }
+
+    const sendersGrid = document.getElementById("final-preview-senders-grid");
+    if (sendersGrid) {
+      const selSenders = getSelectedSenderIds().map(id => currentSenders.find(x => x.id === id)).filter(Boolean);
+      const validSet = currentValidatedResults && Array.isArray(currentValidatedResults.valid_emails)
+        ? new Set(currentValidatedResults.valid_emails.map(v => (v.email || "").trim().toLowerCase()))
+        : null;
+      let allRecs = getSelectedRecipients() || [];
+      if (validSet) {
+        allRecs = allRecs.filter(r => validSet.has((r.email || "").trim().toLowerCase()));
+      }
+
+      const timingVal = document.getElementById("compose-send-timing")?.value || "schedule";
+      const isDry = !!document.getElementById("check-dry-run")?.checked;
+      const timingLabel = timingVal === "schedule" ? "Scheduled" : "Send Now";
+      const colsClass = selSenders.length >= 4
+        ? "lg:grid-cols-4 md:grid-cols-3 sm:grid-cols-2"
+        : (selSenders.length === 3 ? "md:grid-cols-3 sm:grid-cols-2" : (selSenders.length === 2 ? "sm:grid-cols-2" : "grid-cols-1"));
+      sendersGrid.className = `grid grid-cols-1 ${colsClass} gap-2`;
+
+      sendersGrid.innerHTML = selSenders.map((s, idx) => {
+        const assigned = allRecs.filter((_, rIdx) => (rIdx % selSenders.length) === idx);
+        const sigText = (s.signature || "").trim();
+        const headerBg = idx % 2 === 0 ? "bg-blue-50/70 border-blue-200/70" : "bg-emerald-50/60 border-emerald-200/70";
+        const recPreview = assigned.length
+          ? assigned.slice(0, 2).map(r => escapeHtml(r.email)).join(", ") + (assigned.length > 2 ? ` +${assigned.length - 2}` : "")
+          : "0 assigned";
+        return `<div class="bg-white border border-slate-200/90 rounded-xl overflow-hidden shadow-2xs text-[11px] flex flex-col">
+          <div class="px-2.5 py-1.5 border-b ${headerBg} flex items-center justify-between gap-1">
+            <span class="font-bold text-slate-800 uppercase text-[10px] tracking-wide truncate">Sender ${idx + 1}</span>
+            <span class="text-[10px] font-semibold px-1.5 py-0.2 rounded-full bg-white text-slate-600 border border-slate-200/80 flex-shrink-0">${s.sent_today || 0}/${s.max_emails || 200}</span>
+          </div>
+          <div class="p-2 space-y-1.5 flex-1">
+            <div class="bg-slate-50/80 border border-slate-200/60 rounded-lg px-2 py-1">
+              <div class="font-semibold text-slate-800 truncate">${escapeHtml(s.display_name || s.email)}</div>
+              <div class="font-mono text-[10px] text-slate-500 truncate">${escapeHtml(s.email)}</div>
+            </div>
+            <div class="bg-slate-50/80 border border-slate-200/60 rounded-lg px-2 py-1">
+              <div class="text-[9px] font-semibold uppercase tracking-wider text-slate-400">Signature</div>
+              <div class="text-slate-700 whitespace-pre-wrap text-[10px] max-h-10 overflow-y-auto">${sigText ? escapeHtml(sigText) : '<span class="italic text-slate-400">None</span>'}</div>
+            </div>
+            <div class="bg-slate-50/80 border border-slate-200/60 rounded-lg px-2 py-1 flex items-center justify-between gap-1">
+              <span class="font-mono text-[10px] text-slate-600 truncate" title="${escapeHtml(assigned.map(r => r.email).join(', '))}">${assigned.length} to: ${recPreview}</span>
+              <span class="font-semibold text-purple-700 text-[10px] flex-shrink-0">${timingLabel}${isDry ? '·Dry' : ''}</span>
+            </div>
+          </div>
+        </div>`;
+      }).join("");
+    }
+  }
+  setComposeStepUI(step);
+}
+
+function openGroupEmailsPreviewModal() {
+  const modal = document.getElementById("modal-group-emails-preview");
+  const titleEl = document.getElementById("group-emails-preview-title");
+  const subEl = document.getElementById("group-emails-preview-subtitle");
+  const tbody = document.getElementById("group-emails-preview-body");
+  if (!modal || !tbody) return;
+
+  const sel = document.getElementById("compose-group-select");
+  const grp = allGroups.find(g => g.id === (sel ? sel.value : null));
+  const selSenders = getSelectedSenderIds().map(id => currentSenders.find(x => x.id === id)).filter(Boolean);
+  const validSet = currentValidatedResults && Array.isArray(currentValidatedResults.valid_emails)
+    ? new Set(currentValidatedResults.valid_emails.map(v => (v.email || "").trim().toLowerCase()))
+    : null;
+
+  let recs = getSelectedRecipients() || [];
+  if (validSet) {
+    recs = recs.filter(r => validSet.has((r.email || "").trim().toLowerCase()));
+  }
+
+  if (titleEl) titleEl.textContent = `${grp ? grp.name : "Contact Group"} — Emails Preview`;
+  if (subEl) subEl.textContent = `${recs.length} validated recipient(s)`;
+
+  if (recs.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="5" class="px-4 py-6 text-center text-slate-400">No emails in this group.</td></tr>`;
+  } else {
+    tbody.innerHTML = recs.map((r, i) => {
+      const assigned = selSenders.length ? selSenders[i % selSenders.length] : null;
+      const senderLabel = assigned ? (assigned.display_name || assigned.email) : "-";
+      return `<tr class="hover:bg-slate-50/70">
+        <td class="px-4 py-2 text-slate-400 font-mono">${i + 1}</td>
+        <td class="px-4 py-2 font-mono text-slate-900 font-medium">${escapeHtml(r.email || "")}</td>
+        <td class="px-4 py-2 text-slate-600">${escapeHtml(r.first_name || "-")}</td>
+        <td class="px-4 py-2 text-slate-600">${escapeHtml(r.company_name || "-")}</td>
+        <td class="px-4 py-2 text-[#2a94f4] font-medium">${escapeHtml(senderLabel)}</td>
+      </tr>`;
+    }).join("");
+  }
+
+  modal.classList.remove("hidden");
+  refreshIcons();
+}
+
+function closeGroupEmailsPreviewModal() {
+  const modal = document.getElementById("modal-group-emails-preview");
+  if (modal) modal.classList.add("hidden");
+}
+
+function toggleCampaignActive(id, event) {
+  if (event) event.stopPropagation();
+  const item = campaignItems.find(c => c.id === id);
+  if (!item) return;
+
+  if (!item.isActive) {
+    const senderIds = Array.isArray(item.senderIds) ? item.senderIds : [];
+    if (senderIds.length === 0) {
+      showCustomAlert("Please open Compose and select at least one sender for this campaign before activating it.", "NO SENDER SELECTED");
+      return;
+    }
+    const lockedMap = getLockedSenderMap(item.id);
+    const conflict = senderIds.find(sid => lockedMap.has(sid));
+    if (conflict) {
+      const sObj = currentSenders.find(x => x.id === conflict);
+      const sLabel = sObj ? (sObj.email || sObj.display_name) : conflict;
+      const otherCamp = lockedMap.get(conflict);
+      showCustomAlert(`Sender "${sLabel}" is already in use by active campaign "${otherCamp}". Deactivate "${otherCamp}" first or choose a different sender.`, "SENDER ALREADY IN USE");
+      return;
+    }
+    item.isActive = true;
+  } else {
+    item.isActive = false;
+  }
+
+  saveCampaignItemsToStorage();
+  renderCampaignItems();
+  renderComposeSendersList();
+  notifyMasterDashboard(`"${item.name}" is now ${item.isActive ? "Active" : "Inactive"}`);
+}
+
 function closeCampaignComposeModal() {
-  syncActiveCampaignFromInputs();
   const modal = document.getElementById("modal-campaign-compose");
   if (modal) {
     modal.classList.add("hidden");
+  }
+  if (pendingCampaignItem && pendingCampaignItem.id === activeCampaignItemId) {
+    pendingCampaignItem = null;
+    activeCampaignItemId = null;
   }
 }
 
@@ -2783,6 +4218,7 @@ async function deleteCampaignItem(id, event) {
   }
   saveCampaignItemsToStorage();
   renderCampaignItems();
+  notifyMasterDashboard(`Deleted ${label}`, { blink: false });
 }
 
 function syncActiveCampaignFromInputs() {
@@ -2792,13 +4228,14 @@ function syncActiveCampaignFromInputs() {
 
   const nameVal = document.getElementById("sidebar-campaign-name")?.value.trim();
   const subjVal = document.getElementById("compose-subject")?.value;
-  const bodyVal = document.getElementById("compose-body")?.value;
+  const bodyVal = getComposeBodyValue();
   const sigVal = document.getElementById("compose-signature")?.value;
 
   if (nameVal) item.name = nameVal;
   if (subjVal !== undefined) item.subject = subjVal;
   if (bodyVal !== undefined) item.body = bodyVal;
   if (sigVal !== undefined) item.signature = sigVal;
+  item.senderIds = Array.from(document.querySelectorAll(".compose-sender-check:checked:not(:disabled)")).map(cb => cb.value);
 
   const titleEl = document.getElementById("modal-campaign-compose-title");
   if (titleEl && item.name) titleEl.textContent = item.name;
@@ -2811,12 +4248,14 @@ let _campaignSyncBound = false;
 function bindCampaignAutoSync() {
   if (_campaignSyncBound) return;
   _campaignSyncBound = true;
-  ["sidebar-campaign-name", "compose-subject", "compose-body", "compose-signature"].forEach(id => {
-    const el = document.getElementById(id);
-    if (el) {
-      el.addEventListener("input", syncActiveCampaignFromInputs);
-    }
-  });
+  const nameEl = document.getElementById("sidebar-campaign-name");
+  if (nameEl) {
+    nameEl.addEventListener("input", () => {
+      const titleEl = document.getElementById("modal-campaign-compose-title");
+      const val = nameEl.value.trim();
+      if (titleEl && val) titleEl.textContent = val;
+    });
+  }
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       const modal = document.getElementById("modal-campaign-compose");
@@ -2871,16 +4310,29 @@ function renderCampaignItems() {
     if (filtered.length === 0) {
       mainList.innerHTML = `
         <tr>
-          <td colspan="4" class="px-4 py-8 text-center text-slate-400 text-xs">
+          <td colspan="6" class="px-4 py-8 text-center text-slate-400 text-xs">
             ${query ? 'No campaigns match your search.' : 'No campaigns created yet. Click <b>Create Campaign</b> to start.'}
           </td>
         </tr>
       `;
     } else {
       mainList.innerHTML = filtered.map(c => {
-        const isActive = c.id === activeCampaignItemId;
+        const isSelected = c.id === activeCampaignItemId;
+        const senderIds = Array.isArray(c.senderIds) ? c.senderIds : [];
+        const senderBadges = senderIds.length > 0
+          ? senderIds.map(sid => {
+              const sObj = currentSenders.find(x => x.id === sid);
+              const label = sObj ? (sObj.display_name || sObj.email) : sid;
+              return `<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium bg-slate-100 text-slate-700 border border-slate-200">${escapeHtml(label)}</span>`;
+            }).join(" ")
+          : `<span class="text-[11px] text-slate-400 italic">None</span>`;
+
+        const statusBtn = c.isActive
+          ? `<button onclick="toggleCampaignActive('${c.id}', event)" title="Click to Deactivate" class="inline-flex items-center space-x-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 transition"><span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span><span>Active</span></button>`
+          : `<button onclick="toggleCampaignActive('${c.id}', event)" title="Click to Activate" class="inline-flex items-center space-x-1 px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-200 hover:bg-slate-200 transition"><span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span><span>Inactive</span></button>`;
+
         return `
-          <tr onclick="openCampaignComposeModal('${c.id}')" class="hover:bg-slate-50/90 cursor-pointer transition ${isActive ? 'bg-blue-50/40' : ''}">
+          <tr onclick="openCampaignComposeModal('${c.id}')" class="hover:bg-slate-50/90 cursor-pointer transition ${isSelected ? 'bg-blue-50/40' : ''}">
             <td class="px-4 py-2.5">
               <div class="flex items-center space-x-2">
                 <div class="w-6 h-6 rounded-md bg-blue-50 text-[#2a94f4] flex items-center justify-center flex-shrink-0">
@@ -2890,6 +4342,10 @@ function renderCampaignItems() {
               </div>
             </td>
             <td class="px-4 py-2.5 text-slate-600 max-w-xs truncate">${escapeHtml(c.subject || 'No subject')}</td>
+            <td class="px-4 py-2.5">
+              <div class="flex flex-wrap gap-1">${senderBadges}</div>
+            </td>
+            <td class="px-4 py-2.5 text-center whitespace-nowrap">${statusBtn}</td>
             <td class="px-4 py-2.5 text-slate-400 whitespace-nowrap">${escapeHtml(c.created_at || '-')}</td>
             <td class="px-4 py-2.5 text-right whitespace-nowrap">
               <div class="inline-flex items-center space-x-2">

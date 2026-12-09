@@ -4,13 +4,15 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Profilent - Mass Email Sender & Dashboard MailMerge</title>
-  <link rel="icon" type="image/png" href="/static/img/logo.png">
+  <link rel="icon" type="image/png" href="/static/img/logo.png?v=3">
   <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- Lucide Icons -->
   <script src="https://unpkg.com/lucide@latest"></script>
+  <!-- SheetJS for XLSX/XLS parsing -->
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
   <!-- Custom Outlook CSS -->
-  <link rel="stylesheet" href="/static/css/outlook.css?v=20261202h">
+  <link rel="stylesheet" href="/static/css/outlook.css?v=20261209b">
   <script>
     tailwind.config = {
       theme: {
@@ -37,12 +39,12 @@
   <!-- ==================================================== -->
   <!-- LOGIN OVERLAY                                        -->
   <!-- ==================================================== -->
-  <div id="login-modal" class="hidden fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+  <div id="login-modal" class="fixed inset-0 bg-slate-100 z-50 flex items-center justify-center p-4">
     <div class="bg-white rounded-xl shadow-2xl max-w-md w-full overflow-hidden border border-gray-200 animate-fadeIn">
       <!-- Header -->
       <div class="bg-[#2a94f4] p-6 text-white text-center">
-        <div class="w-16 h-16 flex items-center justify-center mx-auto mb-3">
-          <img src="/static/img/logo.png?v=2" alt="Profilent Logo" class="w-full h-full object-contain">
+        <div class="w-16 h-16 bg-white rounded-full flex items-center justify-center mx-auto mb-3 p-2.5 shadow-inner overflow-hidden">
+          <img src="/static/img/logo.png?v=3" alt="Profilent Logo" class="w-full h-full object-contain">
         </div>
         <h2 class="text-2xl font-bold tracking-tight">Mass Email Sender</h2>
         <p class="text-blue-100 text-xs mt-1">Profilent Business Portal & Mailmerge</p>
@@ -55,26 +57,62 @@
           <span id="login-error-msg">Invalid credentials</span>
         </div>
 
-        <div>
-          <label class="block text-xs font-semibold text-gray-700 uppercase tracking-wider mb-1">Username</label>
-          <div class="relative">
-            <i data-lucide="user" class="w-4 h-4 text-gray-400 absolute left-3 top-3"></i>
-            <input type="text" id="login-username" autocomplete="off" class="w-full pl-9 pr-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-[#2a94f4] focus:outline-none" placeholder="Enter username">
+        <!-- Sign In Fields -->
+        <div id="auth-signin-fields" class="space-y-4">
+          <div>
+            <label class="block text-xs font-semibold text-gray-700 uppercase tracking-wider mb-1">Email or Username</label>
+            <div class="relative">
+              <i data-lucide="user" class="w-4 h-4 text-gray-400 absolute left-3 top-3"></i>
+              <input type="text" id="login-username" autocomplete="off" onkeydown="if(event.key==='Enter') handleLogin()" class="w-full pl-9 pr-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-[#2a94f4] focus:outline-none" placeholder="Enter email or username">
+            </div>
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-gray-700 uppercase tracking-wider mb-1">Password</label>
+            <div class="relative">
+              <i data-lucide="lock" class="w-4 h-4 text-gray-400 absolute left-3 top-3"></i>
+              <input type="password" id="login-password" autocomplete="off" onkeydown="if(event.key==='Enter') handleLogin()" class="w-full pl-9 pr-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-[#2a94f4] focus:outline-none" placeholder="Enter password">
+            </div>
+          </div>
+
+          <button onclick="handleLogin()" id="login-btn" class="w-full py-2.5 bg-[#2a94f4] hover:bg-[#1b82e2] text-white font-medium rounded-lg text-sm transition shadow flex items-center justify-center space-x-2 cursor-pointer">
+            <span>Sign In to Mail Console</span>
+            <i data-lucide="arrow-right" class="w-4 h-4"></i>
+          </button>
+
+          <div class="text-center text-xs text-gray-500 pt-1">
+            New user? <button type="button" onclick="toggleAuthMode('register')" class="text-[#2a94f4] hover:underline font-semibold cursor-pointer">Create your account</button>
           </div>
         </div>
 
-        <div>
-          <label class="block text-xs font-semibold text-gray-700 uppercase tracking-wider mb-1">Password</label>
-          <div class="relative">
-            <i data-lucide="lock" class="w-4 h-4 text-gray-400 absolute left-3 top-3"></i>
-            <input type="password" id="login-password" autocomplete="off" class="w-full pl-9 pr-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-[#2a94f4] focus:outline-none" placeholder="Enter password">
+        <!-- New User Registration Fields -->
+        <div id="auth-register-fields" class="hidden space-y-3">
+          <div>
+            <label class="block text-xs font-semibold text-gray-700 uppercase tracking-wider mb-1">Full Name</label>
+            <input type="text" id="reg-fullname" autocomplete="off" class="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-[#2a94f4] focus:outline-none" placeholder="e.g. Rahul Sharma">
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-gray-700 uppercase tracking-wider mb-1">Username *</label>
+            <input type="text" id="reg-username" autocomplete="off" class="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-[#2a94f4] focus:outline-none" placeholder="e.g. rahul">
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-gray-700 uppercase tracking-wider mb-1">Email</label>
+            <input type="email" id="reg-email" autocomplete="off" class="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-[#2a94f4] focus:outline-none" placeholder="rahul@company.com">
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-gray-700 uppercase tracking-wider mb-1">Password *</label>
+            <input type="password" id="reg-password" autocomplete="new-password" onkeydown="if(event.key==='Enter') handleRegister()" class="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-[#2a94f4] focus:outline-none" placeholder="Create password (min 4 chars)">
+          </div>
+
+          <button onclick="handleRegister()" id="register-btn" class="w-full py-2.5 bg-[#2a94f4] hover:bg-[#1b82e2] text-white font-medium rounded-lg text-sm transition shadow flex items-center justify-center space-x-2 cursor-pointer">
+            <span>Create Account &amp; Open Campaign</span>
+            <i data-lucide="arrow-right" class="w-4 h-4"></i>
+          </button>
+
+          <div class="text-center text-xs text-gray-500 pt-1">
+            Already have an account? <button type="button" onclick="toggleAuthMode('login')" class="text-[#2a94f4] hover:underline font-semibold cursor-pointer">Sign In</button>
           </div>
         </div>
-
-        <button onclick="handleLogin()" id="login-btn" class="w-full py-2.5 bg-[#2a94f4] hover:bg-[#1b82e2] text-white font-medium rounded-lg text-sm transition shadow flex items-center justify-center space-x-2">
-          <span>Sign In to Mail Console</span>
-          <i data-lucide="arrow-right" class="w-4 h-4"></i>
-        </button>
       </div>
 
       <div class="bg-gray-50 px-6 py-3 border-t text-center text-xs text-gray-500">
@@ -87,25 +125,39 @@
   <!-- TOP APP BAR (Outlook Theme)                          -->
   <!-- ==================================================== -->
   <header class="outlook-header h-14 flex items-center justify-between px-5 z-40 relative flex-shrink-0 gap-4">
-    <div class="flex items-center flex-shrink-0">
-      <img src="/static/img/logo.png?v=2" alt="Profilent Logo" class="w-9 h-9 object-contain">
+    <div onclick="switchTab('compose')" title="Campaign Home" class="flex items-center flex-shrink-0 cursor-pointer hover:opacity-90 transition">
+      <div class="w-9 h-9 rounded-full bg-white p-1.5 flex items-center justify-center shadow-xs overflow-hidden">
+        <img src="/static/img/logo.png?v=3" alt="Profilent Logo" class="w-full h-full object-contain">
+      </div>
     </div>
 
     <!-- Workspace Navigation (Aligned Right, Merged in Navbar) -->
-    <nav class="hidden md:flex items-center space-x-1 bg-black/10 p-1 rounded-full overflow-x-auto ml-auto">
-      <button onclick="switchTab('compose')" id="tab-btn-compose" class="tab-btn nav-pill-btn active px-3.5 py-1.5 rounded-full flex items-center space-x-1.5 text-xs whitespace-nowrap cursor-pointer">
+    <nav id="main-navbar-tabs" class="hidden md:flex relative items-center space-x-1 bg-black/10 p-1 rounded-full overflow-x-auto ml-auto">
+      <span id="nav-sliding-pill" class="nav-sliding-pill opacity-0"></span>
+      <button onclick="switchTab('master')" id="tab-btn-master" class="relative tab-btn nav-pill-btn px-3.5 py-1.5 rounded-full flex items-center space-x-1.5 text-xs font-medium whitespace-nowrap cursor-pointer">
+        <i data-lucide="shield-alert" class="w-3.5 h-3.5"></i>
+        <span>Admin</span>
+        <span id="master-notify-dot" class="hidden absolute top-1 right-1.5 w-2 h-2 rounded-full bg-amber-400 animate-ping pointer-events-none"></span>
+      </button>
+      <button onclick="switchTab('compose')" id="tab-btn-back-campaign" class="hidden tab-btn nav-pill-btn active px-3.5 py-1.5 rounded-full flex items-center space-x-1.5 text-xs font-medium whitespace-nowrap cursor-pointer">
         <i data-lucide="send" class="w-3.5 h-3.5"></i>
         <span>Campaign</span>
       </button>
-      <button onclick="switchTab('master')" id="tab-btn-master" class="tab-btn nav-pill-btn px-3.5 py-1.5 rounded-full flex items-center space-x-1.5 text-xs font-medium whitespace-nowrap cursor-pointer">
-        <i data-lucide="shield-alert" class="w-3.5 h-3.5"></i>
-        <span>Master Dashboard</span>
-        <span id="badge-master-count" class="nav-badge text-[10px] font-bold px-2 py-0.5 rounded-full">0</span>
-      </button>
     </nav>
 
-    <!-- Admin Avatar Menu (End of right-hand side in navbar) -->
-    <div class="relative flex-shrink-0">
+    <!-- 3-Second Master Dashboard Notification Box -->
+    <div id="master-notify-toast" class="hidden fixed top-16 right-16 z-[55] bg-white border border-blue-200 shadow-xl rounded-xl px-3.5 py-2.5 flex items-center space-x-2.5 text-xs text-slate-800 pointer-events-none transition-all duration-200">
+      <div class="w-6 h-6 rounded-full bg-blue-50 text-[#2a94f4] flex items-center justify-center flex-shrink-0">
+        <i data-lucide="bell" class="w-3.5 h-3.5"></i>
+      </div>
+      <div>
+        <div class="font-bold text-[11px] text-[#2a94f4]">Admin Updated</div>
+        <div id="master-notify-text" class="text-[11px] text-slate-600">Changes saved</div>
+      </div>
+    </div>
+
+    <!-- Admin Avatar Menu (Shown only in Master Dashboard) -->
+    <div id="admin-navbar-menu" class="hidden relative flex-shrink-0">
       <button onclick="toggleAdminMenu(event)" id="admin-menu-btn" title="Admin Menu" class="flex items-center rounded-full focus:outline-none hover:ring-2 hover:ring-white/60 transition">
         <img src="/static/img/admin-avatar.jpg" alt="Admin" class="w-9 h-9 rounded-full object-cover border border-white/70 bg-white">
       </button>
@@ -133,8 +185,24 @@
     <div id="tab-content-compose" class="tab-view w-full">
       <div class="flex flex-col lg:flex-row gap-4 items-start">
 
-        <!-- LEFT SIDEBAR: Metric Cards + Senders -->
+        <!-- LEFT SIDEBAR: Campaigns & Results + Metric Cards -->
         <aside id="campaign-senders-sidebar" class="w-full lg:w-72 flex-shrink-0 space-y-2.5">
+          <!-- Campaigns & Results Control Card -->
+          <div class="bg-white rounded-xl border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] p-3.5 space-y-2.5">
+            <div>
+              <h2 class="text-sm font-bold text-slate-800">Campaigns &amp; Results</h2>
+              <p class="text-[11px] text-slate-500">Manage saved campaigns and track dispatch results.</p>
+            </div>
+            <div class="relative">
+              <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2"></i>
+              <input type="text" id="campaign-table-search" oninput="renderCampaignItems()" placeholder="Filter campaigns..." class="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-[#2a94f4]">
+            </div>
+            <button onclick="createNewCampaignItem()" class="w-full px-3.5 py-2 bg-[#2a94f4] hover:bg-[#1b82e2] text-white font-medium rounded-lg text-xs flex items-center justify-center space-x-1.5 transition shadow-xs">
+              <i data-lucide="plus-circle" class="w-3.5 h-3.5"></i>
+              <span>Create Campaign</span>
+            </button>
+          </div>
+
           <!-- Sidebar Metric Cards (2x2 Grid) -->
           <div class="grid grid-cols-2 gap-2">
             <div class="bg-white rounded-xl border border-slate-200/90 p-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
@@ -171,50 +239,31 @@
             </div>
           </div>
 
-          <div class="bg-white rounded-xl border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] px-3.5 py-2.5 flex items-center justify-between gap-2">
-            <div class="flex items-center space-x-2">
-              <i data-lucide="users" class="w-4 h-4 text-[#2a94f4]"></i>
-              <span class="text-xs font-bold text-slate-800">Senders</span>
-              <span id="badge-sender-count" class="bg-blue-50 text-[#2a94f4] text-[10px] font-bold px-2 py-0.5 rounded-full border border-blue-100">1</span>
+          <!-- Logged-in User Profile Card -->
+          <div id="sidebar-user-card" class="bg-white rounded-2xl border border-slate-200/90 p-3.5 shadow-[0_1px_3px_rgba(15,23,42,0.04)] space-y-2.5">
+            <div class="flex items-center space-x-2.5">
+              <div id="sidebar-user-initials" class="w-9 h-9 rounded-xl bg-blue-50 text-[#2a94f4] border border-blue-100 flex items-center justify-center font-bold text-xs flex-shrink-0">U</div>
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center justify-between gap-1">
+                  <div id="sidebar-user-fullname" class="text-xs font-bold text-slate-800 truncate">User</div>
+                  <span id="sidebar-user-role" class="text-[9px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-600 flex-shrink-0">User</span>
+                </div>
+                <div id="sidebar-user-username" class="text-[11px] font-mono text-slate-500 truncate">@user</div>
+              </div>
             </div>
-            <div class="flex items-center space-x-1.5">
-              <button onclick="openBulkSendersModal()" title="Bulk Add Senders" class="px-2 py-1 bg-slate-50 hover:bg-slate-100 text-slate-700 font-medium rounded-lg border border-slate-200 text-[11px] flex items-center space-x-1 transition">
-                <i data-lucide="users-round" class="w-3 h-3 text-[#2a94f4]"></i>
-                <span>Bulk</span>
-              </button>
-              <button onclick="openAddSenderModal()" title="Add Sender Email" class="px-2.5 py-1 bg-[#2a94f4] hover:bg-[#1b82e2] text-white font-medium rounded-lg text-[11px] flex items-center space-x-1 transition">
-                <i data-lucide="plus" class="w-3 h-3"></i>
-                <span>Add</span>
-              </button>
+            <div class="bg-slate-50/80 border border-slate-200/70 rounded-xl px-2.5 py-1.5 text-[11px] flex items-center space-x-2">
+              <i data-lucide="mail" class="w-3.5 h-3.5 text-slate-400 flex-shrink-0"></i>
+              <span id="sidebar-user-email" class="text-slate-600 truncate">Not set</span>
             </div>
-          </div>
-
-          <!-- Senders Cards Stack -->
-          <div class="space-y-2.5" id="senders-cards-container">
-            <!-- Dynamically populated -->
+            <button type="button" onclick="handleLogout()" class="w-full py-1.5 bg-slate-100 hover:bg-rose-50 text-slate-600 hover:text-rose-600 rounded-xl text-[11px] font-semibold flex items-center justify-center space-x-1.5 transition cursor-pointer">
+              <i data-lucide="log-out" class="w-3.5 h-3.5"></i>
+              <span>Sign Out</span>
+            </button>
           </div>
         </aside>
 
         <!-- RIGHT MAIN DATA DASHBOARD (Campaigns & Results Tables) -->
         <div class="flex-1 min-w-0 w-full space-y-3">
-          <!-- Top Bar -->
-          <div class="bg-white rounded-xl border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 class="text-sm font-bold text-slate-800">Campaigns &amp; Results</h2>
-              <p class="text-[11px] text-slate-500">Manage saved campaigns and track recent dispatch results at a glance.</p>
-            </div>
-            <div class="flex items-center gap-2 flex-wrap">
-              <div class="relative">
-                <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2"></i>
-                <input type="text" id="campaign-table-search" oninput="renderCampaignItems()" placeholder="Filter campaigns..." class="pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-[#2a94f4] w-44 sm:w-52">
-              </div>
-              <button onclick="createNewCampaignItem()" class="px-3.5 py-1.5 bg-[#2a94f4] hover:bg-[#1b82e2] text-white font-medium rounded-lg text-xs flex items-center space-x-1.5 transition shadow-xs">
-                <i data-lucide="plus-circle" class="w-3.5 h-3.5"></i>
-                <span>Create Campaign</span>
-              </button>
-            </div>
-          </div>
-
           <!-- Saved Campaigns Table -->
           <div class="bg-white rounded-xl border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-hidden">
             <div class="px-4 py-2.5 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
@@ -227,13 +276,15 @@
                   <tr>
                     <th class="px-4 py-2 text-left">Campaign</th>
                     <th class="px-4 py-2 text-left">Subject</th>
+                    <th class="px-4 py-2 text-left">Senders</th>
+                    <th class="px-4 py-2 text-center">Status</th>
                     <th class="px-4 py-2 text-left whitespace-nowrap">Created</th>
                     <th class="px-4 py-2 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody id="main-campaigns-list" class="divide-y divide-slate-100 bg-white">
                   <tr>
-                    <td colspan="4" class="px-4 py-8 text-center text-slate-400 text-xs">
+                    <td colspan="6" class="px-4 py-8 text-center text-slate-400 text-xs">
                       No campaigns created yet. Click <b>Create Campaign</b> to start.
                     </td>
                   </tr>
@@ -249,7 +300,7 @@
                 <span class="text-xs font-bold text-slate-700">Campaign Dispatch Results</span>
                 <span class="text-[11px] text-slate-400" id="campaign-results-count">0 sessions</span>
               </div>
-              <button onclick="loadDashboardData()" class="text-[11px] text-[#2a94f4] hover:underline font-medium flex items-center space-x-1">
+              <button onclick="refreshCampaignResults(this)" class="text-[11px] text-[#2a94f4] hover:underline font-medium flex items-center space-x-1">
                 <i data-lucide="refresh-cw" class="w-3 h-3"></i>
                 <span>Refresh</span>
               </button>
@@ -280,318 +331,371 @@
     </div>
 
     <!-- ================================================== -->
-    <!-- CAMPAIGN COMPOSE MODAL (Alert Box)                 -->
+    <!-- CAMPAIGN COMPOSE MODAL (Minimalistic Design)       -->
     <!-- ================================================== -->
-    <div id="modal-campaign-compose" class="fixed inset-0 bg-black/50 backdrop-blur-[2px] z-[45] hidden flex items-center justify-center p-3 md:p-5" onclick="if(event.target===this) closeCampaignComposeModal()">
-      <div class="bg-[#f4f8fe] rounded-2xl shadow-2xl border border-slate-200 w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden animate-fadeIn">
-        <!-- Modal Header -->
-        <div class="bg-white border-b border-slate-200 px-4 py-2.5 flex items-center justify-between flex-shrink-0">
-          <div class="flex items-center space-x-2">
-            <i data-lucide="send" class="w-4 h-4 text-[#2a94f4]"></i>
-            <h3 class="text-sm font-bold text-slate-800" id="modal-campaign-compose-title">Campaign Composer</h3>
-          </div>
-          <button onclick="closeCampaignComposeModal()" class="p-1 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition" title="Close">
-            <i data-lucide="x" class="w-4 h-4"></i>
-          </button>
-        </div>
-
-        <!-- Scrollable Compose Content -->
-        <div class="flex-1 overflow-y-auto p-3 md:p-4 space-y-2.5">
-      
-      <!-- Top Action Ribbon for Email Compose -->
-      <div class="bg-white rounded-xl border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-        <div class="flex flex-wrap items-center gap-1.5">
-          <!-- Direct Sent Button -->
-          <button onclick="triggerDirectSend()" id="btn-direct-send" class="px-3.5 py-1.5 bg-[#2a94f4] hover:bg-[#1b82e2] text-white font-medium rounded-lg text-xs flex items-center space-x-1.5 transition shadow-xs">
-            <i data-lucide="send" class="w-3.5 h-3.5"></i>
-            <span id="btn-direct-send-label">Direct Sent</span>
-          </button>
-
-          <!-- Email Validator Path Button -->
-          <button onclick="triggerValidateThenSend()" id="btn-validate-send" class="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-medium rounded-lg text-xs flex items-center space-x-1.5 transition shadow-xs">
-            <i data-lucide="shield-check" class="w-3.5 h-3.5"></i>
-            <span>Email Validator & Sent</span>
-          </button>
-
-          <div class="h-4 w-px bg-slate-200 mx-0.5 hidden sm:block"></div>
-
-          <!-- Preview Button -->
-          <button onclick="openPreviewModal()" class="px-2.5 py-1.5 bg-slate-50 hover:bg-slate-100 text-slate-700 font-medium rounded-lg border border-slate-200/80 text-xs flex items-center space-x-1.5 transition">
-            <i data-lucide="eye" class="w-3.5 h-3.5 text-slate-500"></i>
-            <span>Preview</span>
-          </button>
-
-          <!-- Save Draft Button -->
-          <button onclick="saveCurrentDraft()" class="px-2.5 py-1.5 bg-slate-50 hover:bg-slate-100 text-slate-700 font-medium rounded-lg border border-slate-200/80 text-xs flex items-center space-x-1.5 transition">
-            <i data-lucide="save" class="w-3.5 h-3.5 text-slate-500"></i>
-            <span>Save Draft</span>
-          </button>
-        </div>
-
-        <!-- Timing & Gap Controls -->
-        <div class="flex flex-wrap items-center gap-2 text-xs">
-          <!-- Gap Between Emails -->
-          <div class="flex items-center space-x-1 bg-slate-50/90 px-2 py-1 rounded-lg border border-slate-200/90 text-slate-700" title="Throttle delay between sending each email">
-            <i data-lucide="timer" class="w-3.5 h-3.5 text-[#2a94f4]"></i>
-            <span class="text-[11px] font-medium text-slate-500">Gap</span>
-            <input type="number" id="compose-gap-val" value="2" min="1" max="3600" class="w-10 bg-white border border-slate-200 rounded px-1 py-0.5 text-[11px] text-center font-semibold text-slate-800 focus:outline-none focus:border-[#2a94f4]">
-            <select id="compose-gap-unit" class="bg-white border border-slate-200 rounded px-1 py-0.5 text-[11px] text-slate-700 focus:outline-none focus:border-[#2a94f4]">
-              <option value="minutes" selected>Mins</option>
-              <option value="seconds">Secs</option>
-            </select>
-            <!-- Presets -->
-            <div class="hidden sm:flex items-center space-x-0.5 text-[10px] pl-1 border-l border-slate-200">
-              <button onclick="setGapPreset(15, 'seconds')" class="px-1.5 py-0.5 text-slate-600 hover:bg-white hover:text-[#2a94f4] rounded transition">15s</button>
-              <button onclick="setGapPreset(1, 'minutes')" class="px-1.5 py-0.5 text-slate-600 hover:bg-white hover:text-[#2a94f4] rounded transition">1m</button>
-              <button onclick="setGapPreset(2, 'minutes')" class="px-1.5 py-0.5 text-slate-800 hover:bg-white hover:text-[#2a94f4] rounded font-semibold transition">2m</button>
-              <button onclick="setGapPreset(5, 'minutes')" class="px-1.5 py-0.5 text-slate-600 hover:bg-white hover:text-[#2a94f4] rounded transition">5m</button>
+    <div id="modal-campaign-compose" class="fixed inset-0 bg-slate-900/45 backdrop-blur-[3px] z-[45] hidden flex items-center justify-center p-3 md:p-5" onclick="if(event.target===this) closeCampaignComposeModal()">
+      <div id="modal-campaign-compose-card" class="bg-[#f8fafc] rounded-2xl shadow-[0_20px_50px_rgba(15,23,42,0.18)] border border-slate-200/90 w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden animate-fadeIn transition-all duration-300">
+        <!-- Minimalistic Light Modal Header -->
+        <div class="bg-white border-b border-slate-100 px-5 py-3 flex items-center justify-between flex-shrink-0">
+          <div class="flex items-center space-x-2.5">
+            <div class="w-7 h-7 rounded-lg bg-blue-50 text-[#2a94f4] flex items-center justify-center">
+              <i data-lucide="send" class="w-3.5 h-3.5"></i>
             </div>
+            <h3 class="text-sm font-semibold text-slate-900 tracking-tight" id="modal-campaign-compose-title">Campaign Composer</h3>
+            <span id="compose-step-badge" class="hidden sm:inline-block text-[10px] font-medium text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">Step 1 · Setup &amp; Validate</span>
           </div>
-
-          <!-- Schedule or Send Now Selector -->
-          <div class="flex items-center space-x-1.5 bg-slate-50/90 px-2 py-1 rounded-lg border border-slate-200/90 text-slate-700">
-            <i data-lucide="calendar-clock" class="w-3.5 h-3.5 text-purple-600"></i>
-            <select id="compose-send-timing" onchange="toggleScheduleOptions()" class="bg-transparent text-[11px] font-semibold text-slate-700 focus:outline-none cursor-pointer">
-              <option value="now">⚡ Send Now</option>
-              <option value="schedule">⏰ Schedule</option>
-            </select>
-          </div>
-
-          <!-- Dry Run Mode -->
-          <label class="flex items-center space-x-1.5 cursor-pointer bg-slate-50/90 hover:bg-amber-50/60 px-2.5 py-1 rounded-lg border border-slate-200/90 text-slate-700 transition">
-            <input type="checkbox" id="check-dry-run" class="rounded text-amber-600 focus:ring-amber-500 w-3.5 h-3.5">
-            <span class="font-medium text-[11px]">Dry Run</span>
-          </label>
-        </div>
-      </div>
-
-      <!-- Expandable Schedule & Timezone Details Banner -->
-      <div id="schedule-options-banner" class="hidden bg-purple-50/70 border border-purple-200/80 rounded-xl px-3.5 py-2.5 space-y-2 text-xs">
-        <div class="flex items-center justify-between">
-          <div class="flex items-center space-x-2 text-purple-900 font-semibold">
-            <i data-lucide="clock" class="w-3.5 h-3.5 text-purple-600"></i>
-            <span>Schedule Email Dispatch</span>
-          </div>
-          <span class="text-[11px] text-purple-700">Starts automatically at the chosen wall-clock time &amp; timezone.</span>
-        </div>
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          <div>
-            <label class="block text-[11px] font-semibold text-purple-950 mb-1">Date &amp; Time</label>
-            <input type="datetime-local" id="compose-schedule-time" class="w-full bg-white border border-purple-200 rounded-lg px-2.5 py-1 text-xs font-mono focus:outline-none focus:border-purple-500">
-          </div>
-          <div>
-            <label class="block text-[11px] font-semibold text-purple-950 mb-1">Target Timezone</label>
-            <select id="compose-schedule-timezone" class="w-full bg-white border border-purple-200 rounded-lg px-2.5 py-1 text-xs font-medium focus:outline-none focus:border-purple-500">
-              <!-- Populated dynamically from /api/timezones -->
-            </select>
-          </div>
-        </div>
-      </div>
-
-      <!-- Main Compose Card (Minimalistic Hairline Layout) -->
-      <div class="bg-white rounded-xl border border-slate-200/90 shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden divide-y divide-slate-100">
-
-        <!-- Campaign Name Field -->
-        <div class="flex items-center px-4 py-2 bg-slate-50/30">
-          <label class="w-20 text-[11px] font-semibold uppercase tracking-wider text-slate-400">Campaign</label>
-          <input type="text" id="sidebar-campaign-name" placeholder="Optional campaign name (e.g. Q4 Cleaning Outreach)" class="flex-1 text-xs bg-transparent border-0 px-1 py-0.5 text-slate-800 placeholder-slate-400 focus:outline-none">
-        </div>
-        
-        <!-- From Field (Multi-Sender Selection) -->
-        <div class="flex flex-wrap items-center px-4 py-2 gap-2">
-          <label class="w-20 text-[11px] font-semibold uppercase tracking-wider text-slate-400">From</label>
-          <div class="flex-1 flex flex-wrap items-center justify-between gap-2">
-            <div id="compose-senders-list" class="flex flex-wrap items-center gap-1.5">
-              <!-- Dynamically populated multi-sender checkboxes -->
-            </div>
-            <div class="flex items-center space-x-3 text-[11px]">
-              <button type="button" onclick="toggleAllComposeSenders()" class="text-[#2a94f4] hover:underline font-medium">Select All</button>
-              <button type="button" onclick="openAddSenderModal()" title="Add Sender" class="text-slate-500 hover:text-[#2a94f4] flex items-center space-x-1 transition">
-                <i data-lucide="plus-circle" class="w-3 h-3"></i>
-                <span>Add Sender</span>
+          <div class="flex items-center space-x-1.5">
+            <div id="compose-header-draft-actions" class="hidden flex items-center space-x-1.5">
+              <button type="button" onclick="openPreviewModal()" class="px-2.5 py-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg text-[11px] font-medium flex items-center space-x-1.5 transition cursor-pointer">
+                <i data-lucide="eye" class="w-3.5 h-3.5 text-slate-400"></i>
+                <span>Preview</span>
               </button>
-            </div>
-          </div>
-        </div>
-
-        <!-- Password input if sender has no saved password -->
-        <div id="sender-pwd-prompt-row" class="hidden flex items-center bg-amber-50/60 px-4 py-2">
-          <label class="w-20 text-[11px] font-semibold uppercase tracking-wider text-amber-700">Password</label>
-          <div class="flex-1 flex items-center space-x-2">
-            <input type="password" id="compose-sender-password" placeholder="Enter Hostinger / SMTP password for selected sender" class="flex-1 text-xs bg-white border border-amber-300 rounded-lg px-2.5 py-1 focus:outline-none focus:border-[#2a94f4]">
-            <span class="text-[11px] text-amber-700">Required to connect &amp; send</span>
-          </div>
-        </div>
-
-        <!-- Receiver (To) Field with Single vs Multiple vs Contact Group Toggle -->
-        <div class="px-4 py-2.5 bg-slate-50/30 space-y-2">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex items-center space-x-3">
-              <span class="w-17 text-[11px] font-semibold uppercase tracking-wider text-slate-400">To</span>
-              <div class="inline-flex items-center rounded-lg bg-slate-200/70 p-0.5 text-[11px] font-medium">
-                <button type="button" onclick="setReceiverMode('group')" id="btn-mode-group" class="px-2.5 py-1 rounded-md bg-white text-[#2a94f4] font-semibold shadow-2xs inline-flex items-center space-x-1 whitespace-nowrap">
-                  <i data-lucide="folder-users" class="w-3 h-3 flex-shrink-0"></i>
-                  <span>Contact Group</span>
-                </button>
-                <button type="button" onclick="setReceiverMode('multiple')" id="btn-mode-multiple" class="px-2.5 py-1 rounded-md text-slate-600 hover:text-slate-900 inline-flex items-center whitespace-nowrap">
-                  Multiple (10-50)
-                </button>
-                <button type="button" onclick="setReceiverMode('single')" id="btn-mode-single" class="px-2.5 py-1 rounded-md text-slate-600 hover:text-slate-900 inline-flex items-center whitespace-nowrap">
-                  Single
-                </button>
-              </div>
-            </div>
-
-            <!-- Group action buttons -->
-            <div id="group-quick-actions" class="flex items-center space-x-2 text-[11px]">
-              <button onclick="openCsvMappingModal()" class="px-2.5 py-1 bg-white text-emerald-700 hover:bg-emerald-50 rounded-lg border border-emerald-200 flex items-center space-x-1 font-medium transition">
-                <i data-lucide="file-up" class="w-3 h-3"></i>
-                <span>Upload CSV &amp; Map</span>
+              <button type="button" onclick="saveCurrentDraft()" class="px-2.5 py-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg text-[11px] font-medium flex items-center space-x-1.5 transition cursor-pointer">
+                <i data-lucide="save" class="w-3.5 h-3.5 text-slate-400"></i>
+                <span>Save Draft</span>
               </button>
+              <span class="hidden sm:block h-4 w-px bg-slate-200 mx-1"></span>
             </div>
-
-            <!-- Multiple mode helper quick buttons -->
-            <div id="multiple-quick-actions" class="hidden flex items-center space-x-1.5 text-[11px]">
-              <span class="text-slate-400">Quick Select:</span>
-              <button onclick="quickSelectContacts(10)" class="px-2 py-0.5 bg-white text-[#2a94f4] hover:bg-blue-50 rounded border border-slate-200">10</button>
-              <button onclick="quickSelectContacts(25)" class="px-2 py-0.5 bg-white text-[#2a94f4] hover:bg-blue-50 rounded border border-slate-200">25</button>
-              <button onclick="quickSelectContacts(50)" class="px-2 py-0.5 bg-white text-[#2a94f4] hover:bg-blue-50 rounded border border-slate-200">50</button>
-            </div>
-          </div>
-
-          <!-- Group Mode Selector (Primary) -->
-          <div id="receiver-group-box">
-            <div class="flex flex-wrap items-center gap-2">
-              <div class="flex-1 min-w-[220px]">
-                <select id="compose-group-select" onchange="onGroupSelected(this.value)" class="w-full text-xs font-medium bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-800 focus:outline-none focus:border-[#2a94f4]">
-                  <!-- Dynamically populated from /api/groups -->
-                </select>
-              </div>
-              <div id="compose-group-meta" class="text-[11px] text-slate-500 flex items-center space-x-2 bg-white px-2.5 py-1.5 rounded-lg border border-slate-200/80">
-                <span class="font-semibold text-[#2a94f4]" id="group-meta-count">0 contacts</span>
-                <span class="text-slate-300">&bull;</span>
-                <span id="group-meta-last-sent">Last sent: Never</span>
-              </div>
-            </div>
-          </div>
-
-          <!-- Single Mode Inputs -->
-          <div id="receiver-single-box" class="hidden grid grid-cols-1 md:grid-cols-3 gap-2">
-            <input type="email" id="single-to-email" placeholder="Recipient Email (e.g. client@example.com)" class="w-full text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-[#2a94f4]">
-            <input type="text" id="single-to-name" placeholder="First Name (optional)" class="w-full text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-[#2a94f4]">
-            <input type="text" id="single-to-company" placeholder="Company Name (optional)" class="w-full text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-[#2a94f4]">
-          </div>
-
-          <!-- Multiple Mode Inputs (10 - 50) -->
-          <div id="receiver-multiple-box" class="hidden space-y-1.5">
-            <div class="flex items-center justify-between text-[11px] text-slate-500">
-              <span>Paste email list (one per line or comma-separated):</span>
-              <span id="multiple-count-badge" class="font-semibold text-[#2a94f4] bg-blue-50 px-2 py-0.5 rounded border border-blue-100">0 recipients</span>
-            </div>
-            <textarea id="multiple-to-textarea" rows="2" placeholder="shailendrasinghdeo369@gmail.com, john@example.com&#10;sarah@cleaningco.com" class="w-full text-xs bg-white border border-slate-200 rounded-lg p-2 focus:outline-none focus:border-[#2a94f4] font-mono"></textarea>
-          </div>
-        </div>
-
-        <!-- Subject Field & Inline Merge Tag Insertion -->
-        <div class="px-4 py-2 flex flex-wrap items-center gap-2">
-          <label class="w-20 text-[11px] font-semibold uppercase tracking-wider text-slate-400">Subject</label>
-          <input type="text" id="compose-subject" placeholder="Hi {first_name}, can we connect?" class="flex-1 min-w-[200px] text-sm font-medium bg-transparent border-0 px-1 py-0.5 text-slate-900 placeholder-slate-400 focus:outline-none">
-          <!-- Personalization tags inline -->
-          <div class="flex items-center space-x-1 text-[10px] text-slate-400">
-            <button onclick="insertTag('subject', '{first_name}')" class="badge-tag bg-slate-100 hover:bg-blue-50 hover:text-[#2a94f4] text-slate-600 px-1.5 py-0.5 rounded border border-slate-200/80 transition">{first_name}</button>
-            <button onclick="insertTag('subject', '{company_name}')" class="badge-tag bg-slate-100 hover:bg-blue-50 hover:text-[#2a94f4] text-slate-600 px-1.5 py-0.5 rounded border border-slate-200/80 transition">{company_name}</button>
-            <button onclick="insertTag('subject', '{job_title}')" class="badge-tag bg-slate-100 hover:bg-blue-50 hover:text-[#2a94f4] text-slate-600 px-1.5 py-0.5 rounded border border-slate-200/80 transition">{job_title}</button>
-            <button onclick="insertTag('subject', '{website}')" class="badge-tag bg-slate-100 hover:bg-blue-50 hover:text-[#2a94f4] text-slate-600 px-1.5 py-0.5 rounded border border-slate-200/80 transition">{website}</button>
-          </div>
-        </div>
-
-        <!-- Minimal Formatting Toolbar -->
-        <div class="bg-slate-50/70 px-4 py-1 flex flex-wrap items-center justify-between text-xs gap-2">
-          <div class="flex items-center space-x-0.5">
-            <button onclick="formatDoc('bold')" title="Bold" class="p-1.5 hover:bg-white hover:shadow-2xs rounded text-slate-600 transition"><i data-lucide="bold" class="w-3.5 h-3.5"></i></button>
-            <button onclick="formatDoc('italic')" title="Italic" class="p-1.5 hover:bg-white hover:shadow-2xs rounded text-slate-600 transition"><i data-lucide="italic" class="w-3.5 h-3.5"></i></button>
-            <button onclick="formatDoc('underline')" title="Underline" class="p-1.5 hover:bg-white hover:shadow-2xs rounded text-slate-600 transition"><i data-lucide="underline" class="w-3.5 h-3.5"></i></button>
-            <div class="h-3.5 w-px bg-slate-200 mx-1"></div>
-            <button onclick="formatDoc('insertUnorderedList')" title="Bullet List" class="p-1.5 hover:bg-white hover:shadow-2xs rounded text-slate-600 transition"><i data-lucide="list" class="w-3.5 h-3.5"></i></button>
-            <button onclick="formatDoc('insertOrderedList')" title="Numbered List" class="p-1.5 hover:bg-white hover:shadow-2xs rounded text-slate-600 transition"><i data-lucide="list-ordered" class="w-3.5 h-3.5"></i></button>
-            <div class="h-3.5 w-px bg-slate-200 mx-1"></div>
-            <button onclick="insertLinkPrompt()" title="Insert Link" class="p-1.5 hover:bg-white hover:shadow-2xs rounded text-slate-600 transition"><i data-lucide="link" class="w-3.5 h-3.5"></i></button>
-            <button onclick="formatDoc('removeFormat')" title="Clear Formatting" class="p-1.5 hover:bg-white hover:shadow-2xs rounded text-slate-600 transition"><i data-lucide="remove-formatting" class="w-3.5 h-3.5"></i></button>
-          </div>
-
-          <!-- Body merge placeholders -->
-          <div class="flex items-center space-x-1 text-[10px] text-slate-400">
-            <span class="mr-0.5">Merge:</span>
-            <button onclick="insertTag('body', '{first_name}')" class="badge-tag bg-white hover:bg-blue-50 hover:text-[#2a94f4] text-slate-600 px-1.5 py-0.5 rounded border border-slate-200/80 transition">{first_name}</button>
-            <button onclick="insertTag('body', '{company_name}')" class="badge-tag bg-white hover:bg-blue-50 hover:text-[#2a94f4] text-slate-600 px-1.5 py-0.5 rounded border border-slate-200/80 transition">{company_name}</button>
-            <button onclick="insertTag('body', '{job_title}')" class="badge-tag bg-white hover:bg-blue-50 hover:text-[#2a94f4] text-slate-600 px-1.5 py-0.5 rounded border border-slate-200/80 transition">{job_title}</button>
-            <button onclick="insertTag('body', '{website}')" class="badge-tag bg-white hover:bg-blue-50 hover:text-[#2a94f4] text-slate-600 px-1.5 py-0.5 rounded border border-slate-200/80 transition">{website}</button>
-          </div>
-        </div>
-
-        <!-- Email Body Area -->
-        <div class="px-4 py-3">
-          <textarea id="compose-body" rows="8" class="w-full text-[13px] leading-relaxed font-sans text-slate-800 border-0 focus:outline-none resize-y" placeholder="Type your personalized email message here..."></textarea>
-        </div>
-
-        <!-- Compact Signature Section -->
-        <div class="bg-slate-50/50 px-4 py-2.5">
-          <div class="flex items-center justify-between mb-1">
-            <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Signature</span>
-            <span class="text-[10px] text-slate-400">Appended automatically</span>
-          </div>
-          <textarea id="compose-signature" rows="6" class="w-full text-xs leading-relaxed font-sans text-slate-700 bg-white border border-slate-200/90 rounded-lg px-2.5 py-2 focus:outline-none focus:border-[#2a94f4] resize-y">Best Regards,
-
-Harshit
-Technical Consultant
-Profilent</textarea>
-        </div>
-
-      </div>
-
-      <!-- INLINE VALIDATOR RESULTS PANEL (Shows when Validating) -->
-      <div id="compose-validation-results" class="hidden bg-white rounded-lg shadow-sm border border-gray-200 p-4 space-y-3">
-        <div class="flex items-center justify-between border-b pb-3">
-          <div class="flex items-center space-x-2">
-            <i data-lucide="shield-check" class="w-5 h-5 text-emerald-600"></i>
-            <h3 class="text-sm font-bold text-gray-800">Email Validator Verification Results</h3>
-          </div>
-          <div class="flex items-center space-x-2 text-xs">
-            <span class="bg-emerald-100 text-emerald-800 px-2.5 py-0.5 rounded-full font-semibold" id="val-pill-valid">0 Valid</span>
-            <span class="bg-rose-100 text-rose-800 px-2.5 py-0.5 rounded-full font-semibold" id="val-pill-invalid">0 Invalid</span>
-            <button onclick="downloadValidationCSV()" class="px-3 py-1 bg-gray-100 hover:bg-gray-200 text-gray-700 font-medium rounded text-xs flex items-center space-x-1 border">
-              <i data-lucide="download" class="w-3.5 h-3.5"></i>
-              <span>Download Report</span>
+            <button type="button" onclick="closeCampaignComposeModal()" class="hidden sm:inline-block text-[10px] font-mono text-slate-400 bg-slate-100 hover:bg-slate-200/70 hover:text-slate-600 px-1.5 py-0.5 rounded-md transition cursor-pointer" title="Close (ESC)">ESC</button>
+            <button type="button" onclick="closeCampaignComposeModal()" class="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition cursor-pointer" title="Close">
+              <i data-lucide="x" class="w-4 h-4"></i>
             </button>
           </div>
         </div>
 
-        <!-- Validated table list -->
-        <div class="max-h-60 overflow-y-auto border rounded text-xs">
-          <table class="min-w-full divide-y divide-gray-200" id="table-inline-validation">
-            <thead class="bg-gray-50">
-              <tr>
-                <th class="px-3 py-2 text-left font-semibold text-gray-600">Email</th>
-                <th class="px-3 py-2 text-left font-semibold text-gray-600">Validation Status</th>
-                <th class="px-3 py-2 text-left font-semibold text-gray-600">MX Mail Servers / Details</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-gray-200 bg-white" id="tbody-inline-validation">
-              <!-- populated dynamically -->
-            </tbody>
-          </table>
+        <!-- Scrollable Compose Content -->
+        <div class="flex-1 overflow-y-auto p-3.5 md:p-5 space-y-3">
+
+          <!-- Expandable Schedule & Timezone Details Banner -->
+          <div id="schedule-options-banner" class="hidden bg-purple-50/70 border border-purple-200/80 rounded-xl px-4 py-3 space-y-2 text-xs">
+            <div class="flex items-center justify-between">
+              <div class="flex items-center space-x-2 text-purple-900 font-semibold">
+                <i data-lucide="clock" class="w-3.5 h-3.5 text-purple-600"></i>
+                <span>Schedule Email Dispatch</span>
+              </div>
+              <span class="text-[11px] text-purple-700">Starts automatically at the chosen wall-clock time &amp; timezone.</span>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label class="block text-[11px] font-semibold text-purple-950 mb-1">Date &amp; Time</label>
+                <input type="datetime-local" id="compose-schedule-time" class="w-full bg-white border border-purple-200 rounded-lg px-2.5 py-1.5 text-xs font-mono focus:outline-none focus:border-purple-500">
+              </div>
+              <div>
+                <label class="block text-[11px] font-semibold text-purple-950 mb-1">Target Timezone</label>
+                <select id="compose-schedule-timezone" class="w-full bg-white border border-purple-200 rounded-lg px-2.5 py-1.5 text-xs font-medium focus:outline-none focus:border-purple-500">
+                  <!-- Populated dynamically from /api/timezones -->
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <!-- Unified Minimalistic Compose Surface -->
+          <div class="bg-white rounded-2xl border border-slate-200/90 shadow-[0_1px_4px_rgba(15,23,42,0.03)] overflow-hidden divide-y divide-slate-100">
+
+            <!-- STEP 1: Setup, Senders, Recipients & Email Validation -->
+            <div id="compose-step-setup" class="divide-y divide-slate-100">
+            <!-- Campaign Name Field -->
+            <div class="flex items-center px-4 py-2.5 focus-within:bg-blue-50/15 transition">
+              <label class="w-28 flex-shrink-0 text-[11px] font-medium uppercase tracking-wider text-slate-400">Campaign</label>
+              <input type="text" id="sidebar-campaign-name" placeholder="Optional campaign name (e.g. Q4 Cleaning Outreach)" class="flex-1 text-xs font-medium bg-transparent border-0 py-0.5 text-slate-800 placeholder-slate-400 focus:outline-none">
+            </div>
+            
+            <!-- Select Senders Field (Available Senders Multi-Select Dropdown) -->
+            <div class="flex items-center px-4 py-2.5">
+              <label class="w-28 flex-shrink-0 text-[11px] font-medium uppercase tracking-wider text-slate-400">Select Senders</label>
+              <div class="flex-1 flex flex-wrap items-center justify-between gap-2 min-w-0">
+                <div id="sender-dropdown-wrapper" class="relative flex-1 min-w-[200px]">
+                  <button type="button" id="btn-sender-dropdown-toggle" onclick="toggleSenderDropdown(event)" class="w-full flex items-center justify-between bg-white hover:bg-slate-50/80 border border-slate-200/90 rounded-xl px-3 py-1.5 text-xs text-slate-800 transition cursor-pointer">
+                    <span id="sender-dropdown-label" class="truncate font-medium text-slate-700">Select available senders...</span>
+                    <i data-lucide="chevron-down" class="w-3.5 h-3.5 text-slate-400 flex-shrink-0 ml-2"></i>
+                  </button>
+                  <div id="sender-dropdown-menu" class="hidden absolute left-0 right-0 mt-1.5 bg-white border border-slate-200 rounded-xl shadow-lg z-30 p-1.5 space-y-1 max-h-56 overflow-y-auto">
+                    <div id="compose-senders-list" class="space-y-1">
+                      <!-- Dynamically populated available senders -->
+                    </div>
+                  </div>
+                </div>
+                <div class="flex items-center space-x-2.5 text-[11px] flex-shrink-0">
+                  <span id="compose-senders-selected-count" class="text-[10px] font-semibold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">0 selected</span>
+                  <button type="button" onclick="toggleAllComposeSenders()" class="text-[#2a94f4] hover:underline font-medium cursor-pointer">Select All</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Password input if sender has no saved password -->
+            <div id="sender-pwd-prompt-row" class="hidden flex items-center bg-amber-50/60 px-4 py-2">
+              <label class="w-28 flex-shrink-0 text-[11px] font-medium uppercase tracking-wider text-amber-700">Password</label>
+              <div class="flex-1 flex items-center space-x-2">
+                <input type="password" id="compose-sender-password" placeholder="Enter Hostinger / SMTP password for selected sender" class="flex-1 text-xs bg-white border border-amber-300 rounded-lg px-2.5 py-1 focus:outline-none focus:border-[#2a94f4]">
+                <span class="text-[11px] text-amber-700">Required to connect &amp; send</span>
+              </div>
+            </div>
+
+            <!-- Recipients Field (Contact Group Only) -->
+            <div class="px-4 py-2.5 bg-slate-50/30 space-y-2">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="w-28 flex-shrink-0 text-[11px] font-medium uppercase tracking-wider text-slate-400">Recipients</span>
+                <div class="flex-1 min-w-[200px]">
+                  <select id="compose-group-select" onchange="onGroupSelected(this.value)" class="w-full text-xs font-medium bg-white border border-slate-200/90 rounded-xl px-3 py-1.5 text-slate-800 focus:outline-none focus:border-[#2a94f4]">
+                    <!-- Dynamically populated from /api/groups -->
+                  </select>
+                </div>
+                <div id="group-quick-actions" class="flex items-center space-x-1.5 text-[11px] flex-shrink-0">
+                  <button type="button" onclick="toggleQuickNewGroupBox()" class="px-2.5 py-1.5 bg-white text-[#2a94f4] hover:bg-blue-50 rounded-xl border border-blue-200/80 flex items-center space-x-1 font-medium transition cursor-pointer">
+                    <i data-lucide="folder-plus" class="w-3 h-3"></i>
+                    <span>New Group</span>
+                  </button>
+                  <button type="button" onclick="openCsvMappingModal()" class="px-2.5 py-1.5 bg-white text-emerald-700 hover:bg-emerald-50 rounded-xl border border-emerald-200/80 flex items-center space-x-1 font-medium transition cursor-pointer">
+                    <i data-lucide="file-up" class="w-3 h-3"></i>
+                    <span>Upload CSV &amp; Map</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Group Meta & Inline Create -->
+              <div id="receiver-group-box" class="sm:pl-[7.5rem] space-y-2">
+                <div id="compose-group-meta" class="text-[11px] text-slate-500 inline-flex items-center space-x-2 bg-white/80 px-2.5 py-1 rounded-lg border border-slate-200/70">
+                  <span class="font-semibold text-[#2a94f4]" id="group-meta-count">0 contacts</span>
+                  <span class="text-slate-300">&bull;</span>
+                  <span id="group-meta-last-sent">Last sent: Never</span>
+                </div>
+
+                <!-- Inline Quick Create New Group -->
+                <div id="quick-new-group-box" class="hidden bg-white border border-blue-200/80 rounded-xl p-2.5 space-y-2 shadow-2xs">
+                  <div class="flex items-center justify-between">
+                    <span class="text-[11px] font-semibold text-slate-800">Create New Contact Group</span>
+                    <button type="button" onclick="toggleQuickNewGroupBox(false)" class="text-[11px] text-slate-400 hover:text-slate-700 cursor-pointer">Cancel</button>
+                  </div>
+                  <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <input type="text" id="quick-new-group-name" placeholder="Group Name (e.g. SaaS Leads)" class="w-full text-xs bg-slate-50/60 border border-slate-200 rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-[#2a94f4]">
+                    <input type="text" id="quick-new-group-emails" placeholder="Emails (comma or space separated, optional)" class="sm:col-span-2 w-full text-xs bg-slate-50/60 border border-slate-200 rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-[#2a94f4] font-mono">
+                  </div>
+                  <div class="flex items-center justify-between">
+                    <span class="text-[10px] text-slate-400">Add emails now or map a CSV into this group later.</span>
+                    <button type="button" onclick="createQuickGroupFromCompose()" id="btn-create-quick-group" class="px-3 py-1 bg-[#2a94f4] hover:bg-[#1b82e2] text-white font-semibold rounded-lg text-[11px] transition cursor-pointer">Save Group</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+            </div>
+
+            <!-- STEP 2: Draft Section (Subject, Body & Signature — blank for user) -->
+            <div id="compose-step-draft" class="hidden divide-y divide-slate-100">
+            <!-- Subject Field & Inline Merge Tag Insertion -->
+            <div class="px-4 py-2.5 flex flex-wrap items-center focus-within:bg-blue-50/15 transition">
+              <label class="w-20 flex-shrink-0 text-[11px] font-medium uppercase tracking-wider text-slate-400">Subject</label>
+              <input type="text" id="compose-subject" placeholder="Hi {first_name}, can we connect?" class="flex-1 min-w-[200px] text-sm font-medium bg-transparent border-0 py-0.5 text-slate-900 placeholder-slate-400 focus:outline-none">
+              <div class="flex items-center space-x-1 text-[10px]">
+                <button onclick="insertTag('subject', '{first_name}')" class="badge-tag font-mono bg-slate-50 hover:bg-blue-50 hover:text-[#2a94f4] text-slate-500 px-1.5 py-0.5 rounded-md border border-slate-200/70 transition">{first_name}</button>
+                <button onclick="insertTag('subject', '{company_name}')" class="badge-tag font-mono bg-slate-50 hover:bg-blue-50 hover:text-[#2a94f4] text-slate-500 px-1.5 py-0.5 rounded-md border border-slate-200/70 transition">{company_name}</button>
+                <button onclick="insertTag('subject', '{job_title}')" class="badge-tag font-mono bg-slate-50 hover:bg-blue-50 hover:text-[#2a94f4] text-slate-500 px-1.5 py-0.5 rounded-md border border-slate-200/70 transition">{job_title}</button>
+                <button onclick="insertTag('subject', '{website}')" class="badge-tag font-mono bg-slate-50 hover:bg-blue-50 hover:text-[#2a94f4] text-slate-500 px-1.5 py-0.5 rounded-md border border-slate-200/70 transition">{website}</button>
+              </div>
+            </div>
+
+            <!-- Gmail-Style Rich Formatting Toolbar -->
+            <div class="bg-slate-50/50 px-4 py-1.5 flex flex-wrap items-center justify-between text-xs gap-2">
+              <div class="flex flex-wrap items-center space-x-0.5">
+                <button type="button" onclick="formatDoc('undo')" title="Undo" class="p-1.5 hover:bg-white hover:shadow-2xs rounded-md text-slate-500 hover:text-slate-800 transition"><i data-lucide="undo-2" class="w-3.5 h-3.5"></i></button>
+                <button type="button" onclick="formatDoc('redo')" title="Redo" class="p-1.5 hover:bg-white hover:shadow-2xs rounded-md text-slate-500 hover:text-slate-800 transition"><i data-lucide="redo-2" class="w-3.5 h-3.5"></i></button>
+                <div class="h-3.5 w-px bg-slate-200 mx-1"></div>
+                <select onchange="if(this.value){formatDoc('fontSize', this.value); this.selectedIndex=0;}" title="Text Size" class="bg-white border border-slate-200/80 rounded-md px-1.5 py-0.5 text-[11px] text-slate-600 focus:outline-none cursor-pointer mr-1">
+                  <option value="">Size</option>
+                  <option value="2">Small</option>
+                  <option value="3">Normal</option>
+                  <option value="5">Large</option>
+                  <option value="6">Huge</option>
+                </select>
+                <button type="button" onclick="formatDoc('bold')" title="Bold (Ctrl+B)" class="p-1.5 hover:bg-white hover:shadow-2xs rounded-md text-slate-500 hover:text-slate-800 transition"><i data-lucide="bold" class="w-3.5 h-3.5"></i></button>
+                <button type="button" onclick="formatDoc('italic')" title="Italic (Ctrl+I)" class="p-1.5 hover:bg-white hover:shadow-2xs rounded-md text-slate-500 hover:text-slate-800 transition"><i data-lucide="italic" class="w-3.5 h-3.5"></i></button>
+                <button type="button" onclick="formatDoc('underline')" title="Underline (Ctrl+U)" class="p-1.5 hover:bg-white hover:shadow-2xs rounded-md text-slate-500 hover:text-slate-800 transition"><i data-lucide="underline" class="w-3.5 h-3.5"></i></button>
+                <button type="button" onclick="formatDoc('strikeThrough')" title="Strikethrough" class="p-1.5 hover:bg-white hover:shadow-2xs rounded-md text-slate-500 hover:text-slate-800 transition"><i data-lucide="strikethrough" class="w-3.5 h-3.5"></i></button>
+                <label title="Text Color" class="p-1 hover:bg-white hover:shadow-2xs rounded-md text-slate-500 hover:text-slate-800 transition cursor-pointer inline-flex items-center">
+                  <i data-lucide="palette" class="w-3.5 h-3.5"></i>
+                  <input type="color" onchange="formatDoc('foreColor', this.value)" class="w-0 h-0 opacity-0 absolute pointer-events-none">
+                </label>
+                <div class="h-3.5 w-px bg-slate-200 mx-1"></div>
+                <button type="button" onclick="formatDoc('justifyLeft')" title="Align Left" class="p-1.5 hover:bg-white hover:shadow-2xs rounded-md text-slate-500 hover:text-slate-800 transition"><i data-lucide="align-left" class="w-3.5 h-3.5"></i></button>
+                <button type="button" onclick="formatDoc('justifyCenter')" title="Align Center" class="p-1.5 hover:bg-white hover:shadow-2xs rounded-md text-slate-500 hover:text-slate-800 transition"><i data-lucide="align-center" class="w-3.5 h-3.5"></i></button>
+                <button type="button" onclick="formatDoc('justifyRight')" title="Align Right" class="p-1.5 hover:bg-white hover:shadow-2xs rounded-md text-slate-500 hover:text-slate-800 transition"><i data-lucide="align-right" class="w-3.5 h-3.5"></i></button>
+                <div class="h-3.5 w-px bg-slate-200 mx-1"></div>
+                <button type="button" onclick="formatDoc('insertUnorderedList')" title="Bullet List" class="p-1.5 hover:bg-white hover:shadow-2xs rounded-md text-slate-500 hover:text-slate-800 transition"><i data-lucide="list" class="w-3.5 h-3.5"></i></button>
+                <button type="button" onclick="formatDoc('insertOrderedList')" title="Numbered List" class="p-1.5 hover:bg-white hover:shadow-2xs rounded-md text-slate-500 hover:text-slate-800 transition"><i data-lucide="list-ordered" class="w-3.5 h-3.5"></i></button>
+                <div class="h-3.5 w-px bg-slate-200 mx-1"></div>
+                <button type="button" onclick="insertLinkPrompt()" title="Insert Link" class="p-1.5 hover:bg-white hover:shadow-2xs rounded-md text-slate-500 hover:text-slate-800 transition"><i data-lucide="link" class="w-3.5 h-3.5"></i></button>
+                <button type="button" onclick="formatDoc('removeFormat')" title="Clear Formatting" class="p-1.5 hover:bg-white hover:shadow-2xs rounded-md text-slate-500 hover:text-slate-800 transition"><i data-lucide="remove-formatting" class="w-3.5 h-3.5"></i></button>
+              </div>
+
+              <div class="flex items-center space-x-1 text-[10px] text-slate-400">
+                <span class="mr-0.5">Merge:</span>
+                <button type="button" onclick="insertTag('body', '{first_name}')" class="badge-tag font-mono bg-white hover:bg-blue-50 hover:text-[#2a94f4] text-slate-500 px-1.5 py-0.5 rounded-md border border-slate-200/70 transition">{first_name}</button>
+                <button type="button" onclick="insertTag('body', '{company_name}')" class="badge-tag font-mono bg-white hover:bg-blue-50 hover:text-[#2a94f4] text-slate-500 px-1.5 py-0.5 rounded-md border border-slate-200/70 transition">{company_name}</button>
+                <button type="button" onclick="insertTag('body', '{job_title}')" class="badge-tag font-mono bg-white hover:bg-blue-50 hover:text-[#2a94f4] text-slate-500 px-1.5 py-0.5 rounded-md border border-slate-200/70 transition">{job_title}</button>
+                <button type="button" onclick="insertTag('body', '{website}')" class="badge-tag font-mono bg-white hover:bg-blue-50 hover:text-[#2a94f4] text-slate-500 px-1.5 py-0.5 rounded-md border border-slate-200/70 transition">{website}</button>
+              </div>
+            </div>
+
+            <!-- Email Body Area (True Rich Text WYSIWYG Editor) -->
+            <div class="px-5 py-3.5 focus-within:bg-blue-50/10 transition">
+              <div id="compose-body" contenteditable="true" class="outlook-editor w-full min-h-[190px] max-h-[340px] overflow-y-auto text-[13.5px] leading-relaxed font-sans text-slate-800 focus:outline-none" placeholder="Type your personalized email message here..."></div>
+            </div>
+
+            <textarea id="compose-signature" class="hidden"></textarea>
+            </div>
+
+            <!-- STEP 3: Final Preview & Dispatch Controls -->
+            <div id="compose-step-preview" class="hidden divide-y divide-slate-100">
+              <!-- Dispatch Controls Bar (Gap, Send Now / Schedule, Dry Run) -->
+              <div class="bg-slate-50/60 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div class="flex items-center space-x-1.5 bg-white px-2.5 py-1 rounded-full border border-slate-200/70 text-slate-700" title="Throttle delay between sending each email">
+                  <i data-lucide="timer" class="w-3.5 h-3.5 text-[#2a94f4]"></i>
+                  <span class="text-[11px] text-slate-400">Gap</span>
+                  <input type="number" id="compose-gap-val" value="2" min="1" max="3600" class="w-8 bg-slate-50/80 border border-slate-200/80 rounded-md px-1 py-0.5 text-[11px] text-center font-semibold text-slate-800 focus:outline-none focus:border-[#2a94f4]">
+                  <select id="compose-gap-unit" class="bg-transparent text-[11px] text-slate-600 focus:outline-none cursor-pointer">
+                    <option value="minutes" selected>Mins</option>
+                    <option value="seconds">Secs</option>
+                  </select>
+                  <div class="hidden sm:flex items-center space-x-0.5 text-[10px] pl-1.5 border-l border-slate-200/80">
+                    <button onclick="setGapPreset(15, 'seconds')" class="px-1.5 py-0.5 text-slate-400 hover:bg-slate-100 hover:text-[#2a94f4] rounded-full transition">15s</button>
+                    <button onclick="setGapPreset(1, 'minutes')" class="px-1.5 py-0.5 text-slate-400 hover:bg-slate-100 hover:text-[#2a94f4] rounded-full transition">1m</button>
+                    <button onclick="setGapPreset(2, 'minutes')" class="px-1.5 py-0.5 text-slate-700 hover:bg-slate-100 hover:text-[#2a94f4] rounded-full font-semibold transition">2m</button>
+                    <button onclick="setGapPreset(5, 'minutes')" class="px-1.5 py-0.5 text-slate-400 hover:bg-slate-100 hover:text-[#2a94f4] rounded-full transition">5m</button>
+                  </div>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-2">
+                  <div class="flex items-center space-x-1.5 bg-white px-2.5 py-1 rounded-full border border-slate-200/70 text-slate-700">
+                    <i data-lucide="calendar-clock" class="w-3.5 h-3.5 text-purple-500"></i>
+                    <select id="compose-send-timing" onchange="toggleScheduleOptions()" class="bg-transparent text-[11px] font-medium text-slate-700 focus:outline-none cursor-pointer">
+                      <option value="schedule" selected>⏰ Schedule</option>
+                    </select>
+                  </div>
+                  <label class="flex items-center space-x-1.5 cursor-pointer bg-white hover:bg-amber-50/50 px-2.5 py-1 rounded-full border border-slate-200/70 text-slate-600 transition">
+                    <input type="checkbox" id="check-dry-run" class="rounded text-amber-600 focus:ring-amber-500 w-3 h-3">
+                    <span class="font-medium text-[11px]">Dry Run</span>
+                  </label>
+                </div>
+              </div>
+
+              <!-- Final Campaign Summary, Email Preview & Per-Sender Workflow Cards -->
+              <div class="p-3 space-y-2.5 bg-slate-50/40">
+                <!-- Top: Compact Campaign Composition & Preview -->
+                <div class="bg-white border border-slate-200/90 rounded-xl overflow-hidden shadow-2xs">
+                  <div class="bg-slate-50/80 px-3 py-1.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div class="flex items-center space-x-2">
+                      <span class="px-2 py-0.5 rounded-full bg-blue-50 text-[#2a94f4] font-semibold text-[10px] uppercase tracking-wider" id="final-preview-campaign">-</span>
+                      <span class="text-slate-300">&bull;</span>
+                      <span class="font-semibold text-emerald-700 text-[11px]" id="final-preview-recipients">-</span>
+                      <span class="hidden" id="final-preview-senders"></span>
+                    </div>
+                    <button type="button" onclick="openGroupEmailsPreviewModal()" title="View all group emails" class="inline-flex items-center space-x-1 px-2.5 py-0.5 rounded-full bg-[#2a94f4] hover:bg-[#1b82e2] text-white text-[10px] font-semibold transition shadow-2xs cursor-pointer">
+                      <i data-lucide="eye" class="w-3 h-3"></i>
+                      <span>PREVIEW</span>
+                    </button>
+                  </div>
+                  <div class="p-2.5 space-y-1.5">
+                    <div class="bg-slate-50/70 border border-slate-200/70 rounded-lg px-2.5 py-1.5 text-xs flex items-center space-x-2">
+                      <span class="text-[10px] font-semibold uppercase tracking-wider text-slate-400 flex-shrink-0">Subject:</span>
+                      <span id="final-preview-subject" class="font-semibold text-slate-900 truncate"></span>
+                    </div>
+                    <div class="border border-slate-200/70 rounded-lg p-2.5 bg-white">
+                      <div id="final-preview-body" class="text-xs leading-relaxed text-slate-800 max-h-24 overflow-y-auto"></div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Bottom: Compact Scrollable Per-Sender Grid (Fits 10+ Senders) -->
+                <div class="max-h-60 overflow-y-auto pr-0.5">
+                  <div id="final-preview-senders-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                    <!-- Populated dynamically per selected sender -->
+                  </div>
+                </div>
+              </div>
+            </div>
+
+          </div>
+
+          <!-- INLINE VALIDATOR RESULTS PANEL (Part of Step 1 Setup & Validate) -->
+          <div id="compose-validation-results" class="hidden bg-white rounded-2xl shadow-[0_1px_4px_rgba(15,23,42,0.03)] border border-slate-200/90 p-4 space-y-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+              <div class="flex items-center space-x-2">
+                <i data-lucide="shield-check" class="w-4 h-4 text-emerald-600"></i>
+                <h3 class="text-xs font-bold text-slate-800">Email Validator Verification Results</h3>
+              </div>
+              <div class="flex items-center space-x-2 text-xs">
+                <span class="bg-emerald-100 text-emerald-800 px-2.5 py-0.5 rounded-full font-semibold text-[11px]" id="val-pill-valid">0 Valid</span>
+                <button onclick="downloadValidationCSV()" class="px-2.5 py-1 bg-slate-50 hover:bg-slate-100 text-slate-700 font-medium rounded-lg text-[11px] flex items-center space-x-1 border border-slate-200/80 cursor-pointer">
+                  <i data-lucide="download" class="w-3.5 h-3.5"></i>
+                  <span>Download Report</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Validated table list -->
+            <div class="max-h-44 overflow-y-auto border border-slate-200/80 rounded-xl text-xs">
+              <table class="min-w-full divide-y divide-slate-100" id="table-inline-validation">
+                <thead class="bg-slate-50/80">
+                  <tr>
+                    <th class="px-3 py-1.5 text-left font-semibold text-slate-600 text-[11px]">Email</th>
+                    <th class="px-3 py-1.5 text-left font-semibold text-slate-600 text-[11px]">Validation Status</th>
+                    <th class="px-3 py-1.5 text-left font-semibold text-slate-600 text-[11px]">MX Mail Servers / Details</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100 bg-white" id="tbody-inline-validation">
+                  <!-- populated dynamically -->
+                </tbody>
+              </table>
+            </div>
+
+            <!-- Validation Action Buttons -->
+            <div class="flex items-center justify-end space-x-2 pt-1">
+              <button onclick="closeValidationPanel()" class="px-3 py-1.5 text-xs text-slate-500 hover:text-slate-800 cursor-pointer">Dismiss</button>
+              <button type="button" onclick="setComposeStepUI(2)" id="btn-proceed-to-draft" class="hidden px-4 py-2 bg-[#2a94f4] hover:bg-[#1b82e2] text-white font-semibold rounded-xl text-xs shadow-sm shadow-blue-500/15 flex items-center space-x-1.5 transition cursor-pointer">
+                <i data-lucide="pen-line" class="w-3.5 h-3.5"></i>
+                <span id="btn-text-send-validated">Open Draft (0)</span>
+              </button>
+            </div>
+          </div>
+
         </div>
 
-        <!-- Validation Action Buttons -->
-        <div class="flex items-center justify-end space-x-3 pt-2">
-          <button onclick="closeValidationPanel()" class="px-3 py-1.5 text-xs text-gray-600 hover:text-gray-900">Dismiss</button>
-          <button onclick="proceedSendValidatedOnly()" class="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-medium rounded text-xs shadow flex items-center space-x-1.5">
-            <i data-lucide="send" class="w-4 h-4"></i>
-            <span id="btn-text-send-validated">Sent the Validated Mail (0)</span>
-          </button>
-        </div>
-      </div>
-
+        <!-- Minimalistic Sticky Bottom Send Footer -->
+        <div class="bg-white/95 backdrop-blur-sm border-t border-slate-100 px-5 py-3 flex flex-wrap items-center justify-between gap-2 flex-shrink-0">
+          <!-- Step 1 Footer Buttons -->
+          <div id="compose-footer-step1" class="flex items-center space-x-2">
+            <button type="button" onclick="triggerValidateThenSend()" id="btn-validate-send" class="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-xl text-xs flex items-center space-x-1.5 transition shadow-sm shadow-emerald-600/15 cursor-pointer">
+              <i data-lucide="shield-check" class="w-3.5 h-3.5"></i>
+              <span>Validate Emails</span>
+            </button>
+          </div>
+          <!-- Step 2 Footer Buttons (Drafting) -->
+          <div id="compose-footer-step2" class="hidden flex items-center space-x-2">
+            <button type="button" onclick="setComposeStepUI(1)" id="btn-step2-back" class="px-3.5 py-2 bg-slate-100 hover:bg-slate-200/70 text-slate-700 font-medium rounded-xl text-xs flex items-center space-x-1.5 transition cursor-pointer">
+              <i data-lucide="arrow-left" class="w-3.5 h-3.5"></i>
+              <span>Back</span>
+            </button>
+            <button type="button" onclick="goToComposeStep(3)" id="btn-step2-next-preview" class="px-4 py-2 bg-[#2a94f4] hover:bg-[#1b82e2] text-white font-semibold rounded-xl text-xs flex items-center space-x-1.5 transition shadow-sm shadow-blue-500/15 cursor-pointer">
+              <span>Final Preview</span>
+              <i data-lucide="arrow-right" class="w-3.5 h-3.5"></i>
+            </button>
+          </div>
+          <!-- Step 3 Footer Buttons (Final Preview & Send) -->
+          <div id="compose-footer-step3" class="hidden flex items-center space-x-2">
+            <button type="button" onclick="setComposeStepUI(2)" id="btn-step3-back" class="px-3.5 py-2 bg-slate-100 hover:bg-slate-200/70 text-slate-700 font-medium rounded-xl text-xs flex items-center space-x-1.5 transition cursor-pointer">
+              <i data-lucide="arrow-left" class="w-3.5 h-3.5"></i>
+              <span>Back to Draft</span>
+            </button>
+            <button type="button" onclick="proceedSendValidatedOnly()" id="btn-direct-send" class="px-4 py-2 bg-[#2a94f4] hover:bg-[#1b82e2] text-white font-semibold rounded-xl text-xs flex items-center space-x-1.5 transition shadow-sm shadow-blue-500/15 cursor-pointer">
+              <i data-lucide="send" class="w-3.5 h-3.5"></i>
+              <span id="btn-direct-send-label">Sent</span>
+            </button>
+          </div>
+          <div class="flex items-center space-x-1">
+            <button type="button" onclick="discardCurrentDraft()" title="Discard Draft" class="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-xl transition cursor-pointer">
+              <i data-lucide="trash-2" class="w-4 h-4"></i>
+            </button>
+            <button type="button" onclick="closeCampaignComposeModal()" class="px-3 py-1.5 text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-xl text-xs font-medium transition cursor-pointer">Close</button>
+          </div>
         </div>
       </div>
     </div>
@@ -746,25 +850,10 @@ Profilent</textarea>
               <div class="text-lg font-bold text-[#2a94f4]" id="master-senders-count">0</div>
               <p class="text-[10px] text-gray-400" id="master-daily-quota">0 / 200 today</p>
             </div>
-            <div class="bg-white p-3 rounded-2xl border border-gray-200">
+            <div class="bg-white p-3 rounded-2xl border border-gray-200 col-span-2 lg:col-span-1">
               <div class="text-[11px] font-semibold text-gray-500">Groups &amp; Contacts</div>
               <div class="text-lg font-bold text-[#2a94f4]" id="master-groups-count">0</div>
               <p class="text-[10px] text-gray-400" id="master-contacts-total">0 contacts</p>
-            </div>
-            <div class="bg-white p-3 rounded-2xl border border-gray-200">
-              <div class="text-[11px] font-semibold text-gray-500">Validated Saved</div>
-              <div class="text-lg font-bold text-emerald-600" id="master-validated-count">0</div>
-              <p class="text-[10px] text-gray-400">Verified in DB</p>
-            </div>
-            <div class="bg-white p-3 rounded-2xl border border-gray-200">
-              <div class="text-[11px] font-semibold text-gray-500">Invalid Emails</div>
-              <div class="text-lg font-bold text-amber-600" id="master-invalid-count">0</div>
-              <p class="text-[10px] text-gray-400">Removed from groups</p>
-            </div>
-            <div class="bg-white p-3 rounded-2xl border border-gray-200 col-span-2 lg:col-span-1">
-              <div class="text-[11px] font-semibold text-gray-500">Bounced Mails</div>
-              <div class="text-lg font-bold text-rose-600" id="master-bounced-count">0</div>
-              <p class="text-[10px] text-gray-400">Suppressed permanently</p>
             </div>
           </div>
           <span class="hidden" id="master-sent-count">0</span>
@@ -776,11 +865,11 @@ Profilent</textarea>
           <div class="bg-white p-4 rounded-2xl border border-gray-200 space-y-3">
             <div class="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 class="text-base font-bold text-gray-800">Master Dashboard (Complete Project Overview)</h2>
+                <h2 class="text-base font-bold text-gray-800">Admin (Complete Project Overview)</h2>
                 <p class="text-xs text-gray-500">All project details, campaigns, senders, contact CSVs, MailMerge logs, validated &amp; bounced records in one place.</p>
               </div>
               <div class="flex flex-wrap items-center gap-2 text-xs">
-                <button onclick="loadMasterDashboard()" class="px-3.5 py-1.5 bg-[#2a94f4] hover:bg-[#1b82e2] text-white rounded-full text-xs font-semibold flex items-center space-x-1">
+                <button onclick="refreshMasterAll(this)" class="px-3.5 py-1.5 bg-[#2a94f4] hover:bg-[#1b82e2] text-white rounded-full text-xs font-semibold flex items-center space-x-1.5 transition disabled:opacity-60">
                   <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
                   <span>Refresh All</span>
                 </button>
@@ -788,8 +877,9 @@ Profilent</textarea>
             </div>
 
             <!-- Master Sub-Dashboard Tabs -->
-            <div class="flex flex-wrap items-center gap-1.5 pt-2 border-t border-gray-100">
-              <button onclick="switchMasterSubTab('overview')" id="master-sub-btn-overview" class="master-sub-btn px-3.5 py-1.5 rounded-full text-xs font-semibold bg-[#2a94f4] text-white flex items-center space-x-1.5 transition">
+            <div id="master-sub-tabs-nav" class="relative flex flex-wrap items-center gap-1.5 pt-2 border-t border-gray-100">
+              <span id="master-sliding-pill" class="master-sliding-pill opacity-0"></span>
+              <button onclick="switchMasterSubTab('overview')" id="master-sub-btn-overview" class="master-sub-btn is-active px-3.5 py-1.5 rounded-full text-xs font-semibold text-white flex items-center space-x-1.5">
                 <i data-lucide="shield-alert" class="w-3.5 h-3.5"></i>
                 <span>Project Overview &amp; Details</span>
               </button>
@@ -797,9 +887,10 @@ Profilent</textarea>
                 <i data-lucide="contact-round" class="w-3.5 h-3.5"></i>
                 <span>Contacts CSV</span>
               </button>
-              <button onclick="switchMasterSubTab('invalid')" id="master-sub-btn-invalid" class="master-sub-btn px-3.5 py-1.5 rounded-full text-xs font-medium bg-gray-100 text-gray-700 hover:bg-gray-200 flex items-center space-x-1.5 transition">
-                <i data-lucide="alert-triangle" class="w-3.5 h-3.5 text-amber-600"></i>
-                <span>Invalid Emails</span>
+              <button onclick="switchMasterSubTab('senders')" id="master-sub-btn-senders" class="master-sub-btn px-3.5 py-1.5 rounded-full text-xs font-medium bg-gray-100 text-gray-700 hover:bg-gray-200 flex items-center space-x-1.5 transition">
+                <i data-lucide="users" class="w-3.5 h-3.5 text-[#2a94f4]"></i>
+                <span>Sender (From) IDs</span>
+                <span id="badge-sender-count" class="bg-blue-50 text-[#2a94f4] text-[10px] font-bold px-1.5 py-0.2 rounded-full border border-blue-100">1</span>
               </button>
               <button onclick="switchMasterSubTab('bounced')" id="master-sub-btn-bounced" class="master-sub-btn px-3.5 py-1.5 rounded-full text-xs font-medium bg-gray-100 text-gray-700 hover:bg-gray-200 flex items-center space-x-1.5 transition">
                 <i data-lucide="ban" class="w-3.5 h-3.5 text-rose-600"></i>
@@ -809,11 +900,42 @@ Profilent</textarea>
                 <i data-lucide="check-circle-2" class="w-3.5 h-3.5 text-emerald-600"></i>
                 <span>Validated Emails</span>
               </button>
+              <button onclick="switchMasterSubTab('users')" id="master-sub-btn-users" class="master-sub-btn px-3.5 py-1.5 rounded-full text-xs font-medium bg-gray-100 text-gray-700 hover:bg-gray-200 flex items-center space-x-1.5 transition">
+                <i data-lucide="user-cog" class="w-3.5 h-3.5 text-indigo-600"></i>
+                <span>Users</span>
+                <span id="badge-users-count" class="bg-indigo-50 text-indigo-600 text-[10px] font-bold px-1.5 py-0.2 rounded-full border border-indigo-100">1</span>
+              </button>
             </div>
           </div>
 
           <!-- MASTER SUB-TAB 1: PROJECT OVERVIEW & DETAILS -->
           <div id="master-sub-overview" class="space-y-4">
+            <!-- Project System Status & At-a-Glance Summary -->
+            <div class="bg-white rounded-2xl border border-gray-200 p-4 space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center space-x-2">
+                  <i data-lucide="activity" class="w-4 h-4 text-[#2a94f4]"></i>
+                  <h3 class="text-sm font-bold text-gray-800">Project Details &amp; System Status</h3>
+                </div>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <button type="button" onclick="switchMasterSubTab('validated')" class="text-left bg-emerald-50/60 hover:bg-emerald-50 border border-emerald-200/80 rounded-xl p-3 transition">
+                  <div class="text-[11px] font-semibold text-emerald-800">Validated Emails</div>
+                  <div class="text-xl font-bold text-emerald-600 mt-0.5" id="ov-validated-count">0</div>
+                  <div class="text-[10px] text-emerald-700/80">Click to view list &rarr;</div>
+                </button>
+                <button type="button" onclick="switchMasterSubTab('bounced')" class="text-left bg-rose-50/60 hover:bg-rose-50 border border-rose-200/80 rounded-xl p-3 transition">
+                  <div class="text-[11px] font-semibold text-rose-800">Bounced Emails</div>
+                  <div class="text-xl font-bold text-rose-600 mt-0.5" id="ov-bounced-count">0</div>
+                  <div class="text-[10px] text-rose-700/80">Click to view list &rarr;</div>
+                </button>
+                <button type="button" onclick="switchMasterSubTab('contacts')" class="text-left bg-blue-50/60 hover:bg-blue-50 border border-blue-200/80 rounded-xl p-3 transition">
+                  <div class="text-[11px] font-semibold text-blue-900">Scheduled Queue</div>
+                  <div class="text-xl font-bold text-[#2a94f4] mt-0.5" id="ov-scheduled-count">0</div>
+                  <div class="text-[10px] text-blue-700/80">Pending dispatches</div>
+                </button>
+              </div>
+            </div>
 
       <!-- Senders & Contact Groups Side-by-Side -->
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -821,7 +943,7 @@ Profilent</textarea>
         <div class="bg-white rounded-2xl border border-gray-200 overflow-hidden">
           <div class="p-3.5 border-b border-gray-200 flex items-center justify-between">
             <h3 class="text-sm font-bold text-gray-800">All Sender Accounts</h3>
-            <button onclick="switchTab('compose')" class="text-xs text-[#2a94f4] hover:underline">Manage Senders</button>
+            <button onclick="switchMasterSubTab('senders')" class="text-xs text-[#2a94f4] hover:underline">Manage Senders</button>
           </div>
           <div class="overflow-x-auto max-h-60">
             <table class="min-w-full divide-y divide-gray-200 text-xs">
@@ -887,37 +1009,47 @@ Profilent</textarea>
           <!-- MASTER SUB-TAB 2: EMBEDDED CONTACTS CSV -->
           <div id="master-sub-contacts" class="hidden"></div>
 
-          <!-- MASTER SUB-TAB 3: INVALID EMAILS (SEPARATE SECTION) -->
-          <div id="master-sub-invalid" class="hidden">
-            <div class="bg-white rounded-2xl border border-gray-200 overflow-hidden">
-              <div class="p-4 border-b border-gray-200 flex flex-wrap items-center justify-between gap-2">
-                <div class="flex items-center space-x-2">
-                  <i data-lucide="alert-triangle" class="w-4 h-4 text-amber-600"></i>
-                  <div>
-                    <h3 class="text-sm font-bold text-gray-800">Invalid Emails (Removed from Groups)</h3>
-                    <p class="text-[11px] text-gray-500">Filtered out by the Email Validator and saved here.</p>
-                  </div>
-                </div>
-                <span id="badge-invalid-count" class="bg-amber-100 text-amber-800 px-2.5 py-0.5 rounded-full text-xs font-semibold">0 Invalid</span>
+          <!-- MASTER SUB-TAB: SENDER (FROM) IDS -->
+          <div id="master-sub-senders" class="hidden space-y-3">
+            <div class="bg-white rounded-2xl border border-gray-200 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 class="text-sm font-bold text-gray-800">Sender (From) IDs</h3>
+                <p class="text-[11px] text-gray-500">Add, edit, test SMTP, and configure daily sending limits from Admin.</p>
               </div>
-              <div class="overflow-x-auto max-h-[65vh]">
-                <table class="min-w-full divide-y divide-gray-200 text-xs">
-                  <thead class="bg-gray-50 sticky top-0">
-                    <tr>
-                      <th class="px-4 py-2 text-left font-semibold text-gray-600">Email Address</th>
-                      <th class="px-4 py-2 text-left font-semibold text-gray-600">Source / Campaign</th>
-                      <th class="px-4 py-2 text-left font-semibold text-gray-600">Reason</th>
-                      <th class="px-4 py-2 text-right font-semibold text-gray-600">Recorded At</th>
-                    </tr>
-                  </thead>
-                  <tbody id="master-invalid-table-body" class="divide-y divide-gray-200 bg-white"></tbody>
-                </table>
+              <div class="flex items-center space-x-2">
+                <button onclick="openBulkSendersModal()" title="Bulk Add Senders" class="px-3 py-1.5 bg-slate-50 hover:bg-slate-100 text-slate-700 font-medium rounded-lg border border-slate-200 text-xs flex items-center space-x-1.5 transition">
+                  <i data-lucide="users-round" class="w-3.5 h-3.5 text-[#2a94f4]"></i>
+                  <span>Bulk Add</span>
+                </button>
+                <button onclick="openAddSenderModal()" title="Add Sender Email" class="px-3.5 py-1.5 bg-[#2a94f4] hover:bg-[#1b82e2] text-white font-medium rounded-lg text-xs flex items-center space-x-1.5 transition">
+                  <i data-lucide="plus" class="w-3.5 h-3.5"></i>
+                  <span>Add Sender</span>
+                </button>
               </div>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3" id="senders-cards-container">
+              <!-- Dynamically populated -->
             </div>
           </div>
 
           <!-- MASTER SUB-TAB 4: BOUNCED EMAILS (SEPARATE SECTION) -->
-          <div id="master-sub-bounced" class="hidden">
+          <div id="master-sub-bounced" class="hidden space-y-3">
+            <div class="bg-white p-4 rounded-2xl border border-gray-200 space-y-2.5">
+              <div class="flex items-center justify-between">
+                <div>
+                  <div class="text-[11px] font-semibold text-gray-500">Bounced Mails</div>
+                  <div class="flex items-baseline space-x-2">
+                    <span class="text-xl font-bold text-rose-600" id="master-bounced-count">0</span>
+                    <span class="text-xs font-semibold text-rose-700/80" id="master-bounced-pct">0%</span>
+                  </div>
+                  <p class="text-[10px] text-gray-400" id="master-bounced-sub">0 of 0 tracked in database</p>
+                </div>
+                <i data-lucide="ban" class="w-6 h-6 text-rose-500"></i>
+              </div>
+              <div class="w-full bg-slate-100 rounded-full h-2 overflow-hidden">
+                <div id="master-bounced-bar" class="bg-rose-500 h-2 rounded-full transition-all duration-500" style="width: 0%"></div>
+              </div>
+            </div>
             <div class="bg-white rounded-2xl border border-gray-200 overflow-hidden">
               <div class="p-4 border-b border-gray-200 flex flex-wrap items-center justify-between gap-2">
                 <div class="flex items-center space-x-2">
@@ -927,15 +1059,26 @@ Profilent</textarea>
                     <p class="text-[11px] text-gray-500">SMTP-rejected or bounced addresses permanently blocked from future campaigns.</p>
                   </div>
                 </div>
-                <span id="badge-bounced-count" class="bg-rose-100 text-rose-800 px-2.5 py-0.5 rounded-full text-xs font-semibold">0 Bounced</span>
+                <div class="flex items-center space-x-2">
+                  <span id="badge-bounced-count" class="bg-rose-100 text-rose-800 px-2.5 py-0.5 rounded-full text-xs font-semibold">0 Bounced</span>
+                  <button onclick="downloadMasterEmailsCSV('bounced')" class="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-medium flex items-center space-x-1 transition">
+                    <i data-lucide="download" class="w-3.5 h-3.5"></i>
+                    <span>Download CSV</span>
+                  </button>
+                  <button onclick="deleteAllMasterEmails('bounced')" class="px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 rounded-lg text-xs font-medium flex items-center space-x-1 transition">
+                    <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+                    <span>Delete All</span>
+                  </button>
+                </div>
               </div>
               <div class="overflow-x-auto max-h-[65vh]">
                 <table class="min-w-full divide-y divide-gray-200 text-xs">
                   <thead class="bg-gray-50 sticky top-0">
                     <tr>
-                      <th class="px-4 py-2 text-left font-semibold text-gray-600">Email Address</th>
-                      <th class="px-4 py-2 text-left font-semibold text-gray-600">Bounce Reason</th>
-                      <th class="px-4 py-2 text-right font-semibold text-gray-600">Bounced At</th>
+                      <th class="px-4 py-2 text-left font-semibold text-gray-600">Group / Source</th>
+                      <th class="px-4 py-2 text-center font-semibold text-gray-600">Emails</th>
+                      <th class="px-4 py-2 text-left font-semibold text-gray-600">Last Bounced</th>
+                      <th class="px-4 py-2 text-right font-semibold text-gray-600">Action</th>
                     </tr>
                   </thead>
                   <tbody id="master-bounced-table-body" class="divide-y divide-gray-200 bg-white"></tbody>
@@ -945,26 +1088,88 @@ Profilent</textarea>
           </div>
 
           <!-- MASTER SUB-TAB 5: VALIDATED EMAILS IN DATABASE (SEPARATE SECTION) -->
-          <div id="master-sub-validated" class="hidden">
-            <div class="bg-white rounded-2xl border border-gray-200 overflow-hidden">
-              <div class="p-4 border-b border-gray-200 flex items-center space-x-2">
-                <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-600"></i>
+          <div id="master-sub-validated" class="hidden space-y-3">
+            <div class="bg-white p-4 rounded-2xl border border-gray-200 space-y-2.5">
+              <div class="flex items-center justify-between">
                 <div>
-                  <h3 class="text-sm font-bold text-gray-800">Validated Emails in Database</h3>
-                  <p class="text-[11px] text-gray-500">Verified email addresses saved in MongoDB Atlas &amp; Validated Contact Groups</p>
+                  <div class="text-[11px] font-semibold text-gray-500">Validated Saved</div>
+                  <div class="flex items-baseline space-x-2">
+                    <span class="text-xl font-bold text-emerald-600" id="master-validated-count">0</span>
+                    <span class="text-xs font-semibold text-emerald-700/80" id="master-validated-pct">0%</span>
+                  </div>
+                  <p class="text-[10px] text-gray-400" id="master-validated-sub">0 of 0 tracked in database</p>
+                </div>
+                <i data-lucide="check-circle-2" class="w-6 h-6 text-emerald-500"></i>
+              </div>
+              <div class="w-full bg-slate-100 rounded-full h-2 overflow-hidden">
+                <div id="master-validated-bar" class="bg-emerald-500 h-2 rounded-full transition-all duration-500" style="width: 0%"></div>
+              </div>
+            </div>
+            <div class="bg-white rounded-2xl border border-gray-200 overflow-hidden">
+              <div class="p-4 border-b border-gray-200 flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center space-x-2">
+                  <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-600"></i>
+                  <div>
+                    <h3 class="text-sm font-bold text-gray-800">Validated Emails in Database</h3>
+                    <p class="text-[11px] text-gray-500">Verified email addresses saved in MongoDB Atlas &amp; Validated Contact Groups</p>
+                  </div>
+                </div>
+                <div class="flex items-center space-x-2">
+                  <button onclick="downloadMasterEmailsCSV('validated')" class="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-medium flex items-center space-x-1 transition">
+                    <i data-lucide="download" class="w-3.5 h-3.5"></i>
+                    <span>Download CSV</span>
+                  </button>
+                  <button onclick="deleteAllMasterEmails('validated')" class="px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 rounded-lg text-xs font-medium flex items-center space-x-1 transition">
+                    <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+                    <span>Delete All</span>
+                  </button>
                 </div>
               </div>
               <div class="overflow-x-auto max-h-[65vh]">
                 <table class="min-w-full divide-y divide-gray-200 text-xs">
                   <thead class="bg-gray-50 sticky top-0">
                     <tr>
-                      <th class="px-4 py-2 text-left font-semibold text-gray-600">Email Address</th>
-                      <th class="px-4 py-2 text-left font-semibold text-gray-600">Source / Campaign</th>
-                      <th class="px-4 py-2 text-left font-semibold text-gray-600">MX Mail Servers</th>
-                      <th class="px-4 py-2 text-right font-semibold text-gray-600">Validated At</th>
+                      <th class="px-4 py-2 text-left font-semibold text-gray-600">Group / Source</th>
+                      <th class="px-4 py-2 text-center font-semibold text-gray-600">Emails</th>
+                      <th class="px-4 py-2 text-left font-semibold text-gray-600">Last Validated</th>
+                      <th class="px-4 py-2 text-right font-semibold text-gray-600">Action</th>
                     </tr>
                   </thead>
                   <tbody id="master-validated-table-body" class="divide-y divide-gray-200 bg-white"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- MASTER SUB-TAB 6: USERS MANAGEMENT (CRUD & CAMPAIGN STATS) -->
+          <div id="master-sub-users" class="hidden space-y-3">
+            <div class="bg-white rounded-2xl border border-gray-200 overflow-hidden">
+              <div class="p-4 border-b border-gray-200 flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center space-x-2">
+                  <i data-lucide="user-cog" class="w-4 h-4 text-indigo-600"></i>
+                  <div>
+                    <h3 class="text-sm font-bold text-gray-800">Users &amp; Campaign Activity</h3>
+                    <p class="text-[11px] text-gray-500">Manage users, view how many campaigns each user is working on and has made.</p>
+                  </div>
+                </div>
+                <button type="button" onclick="openUserModal()" class="px-3.5 py-1.5 bg-[#2a94f4] hover:bg-[#1b82e2] text-white rounded-xl text-xs font-semibold flex items-center space-x-1.5 transition shadow-xs cursor-pointer">
+                  <i data-lucide="user-plus" class="w-3.5 h-3.5"></i>
+                  <span>Add User</span>
+                </button>
+              </div>
+              <div class="overflow-x-auto max-h-[65vh]">
+                <table class="min-w-full divide-y divide-gray-200 text-xs">
+                  <thead class="bg-gray-50 sticky top-0">
+                    <tr>
+                      <th class="px-4 py-2.5 text-left font-semibold text-gray-600">User</th>
+                      <th class="px-4 py-2.5 text-left font-semibold text-gray-600">Role</th>
+                      <th class="px-4 py-2.5 text-center font-semibold text-gray-600">Working Campaigns</th>
+                      <th class="px-4 py-2.5 text-center font-semibold text-gray-600">Campaigns Made</th>
+                      <th class="px-4 py-2.5 text-center font-semibold text-gray-600">Status</th>
+                      <th class="px-4 py-2.5 text-right font-semibold text-gray-600">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody id="master-users-table-body" class="divide-y divide-gray-200 bg-white"></tbody>
                 </table>
               </div>
             </div>
@@ -1157,6 +1362,12 @@ Profilent</textarea>
           <label class="block font-semibold text-gray-700 mb-1">Mailbox Password / App Password</label>
           <input type="password" id="sender-modal-password" placeholder="Enter password (stored securely locally)" class="w-full border rounded px-3 py-2 text-xs focus:ring-1 focus:ring-[#2a94f4]">
           <p class="text-[11px] text-gray-500 mt-0.5">Leave blank on edit to keep existing password.</p>
+        </div>
+
+        <div>
+          <label class="block font-semibold text-gray-700 mb-1">Sender Email Signature</label>
+          <textarea id="sender-modal-signature" rows="3" placeholder="e.g. Best Regards,&#10;Harshit&#10;Profilent" class="w-full border rounded px-3 py-2 text-xs focus:ring-1 focus:ring-[#2a94f4] resize-y"></textarea>
+          <p class="text-[11px] text-gray-500 mt-0.5">Each sender uses its own signature when sending campaigns.</p>
         </div>
 
         <div class="pt-2 flex items-center justify-between">
@@ -1534,23 +1745,37 @@ Profilent</textarea>
             <label class="block font-semibold text-gray-700 mb-1">Dispatch Timing:</label>
             <select id="follow-up-timing" onchange="toggleFollowUpSchedule(this.value)" class="w-full bg-white border border-gray-300 rounded px-2 py-1 text-xs font-medium">
               <option value="now">⚡ Send Follow-Up Immediately</option>
-              <option value="schedule">⏰ Schedule with Timezone</option>
+              <option value="schedule">⏰ Schedule (After Days &amp; Time)</option>
             </select>
           </div>
         </div>
 
-        <!-- Expandable Follow-Up Schedule Time & Timezone -->
-        <div id="follow-up-schedule-row" class="hidden grid grid-cols-1 sm:grid-cols-2 gap-3 bg-purple-50 p-3 rounded border border-purple-200">
-          <div>
-            <label class="block font-semibold text-purple-950 mb-1">Scheduled Date & Time:</label>
-            <input type="datetime-local" id="follow-up-schedule-time" class="w-full bg-white border border-purple-300 rounded px-2.5 py-1 text-xs font-mono">
+        <!-- Expandable Follow-Up Schedule Days, Time & Timezone -->
+        <div id="follow-up-schedule-row" class="hidden space-y-2.5 bg-purple-50 p-3 rounded border border-purple-200">
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div>
+              <label class="block font-semibold text-purple-950 mb-1">After Days:</label>
+              <div class="flex items-center space-x-1">
+                <input type="number" id="follow-up-days" value="3" min="0" max="365" oninput="updateFollowUpSchedulePreview()" class="w-16 bg-white border border-purple-300 rounded px-2 py-1 text-xs font-bold text-center">
+                <div class="flex items-center space-x-1 text-[10px]">
+                  <button type="button" onclick="setFollowUpDays(1)" class="px-1.5 py-0.5 bg-white border border-purple-200 hover:bg-purple-100 rounded text-purple-800 cursor-pointer">1d</button>
+                  <button type="button" onclick="setFollowUpDays(3)" class="px-1.5 py-0.5 bg-white border border-purple-200 hover:bg-purple-100 rounded text-purple-800 cursor-pointer">3d</button>
+                  <button type="button" onclick="setFollowUpDays(7)" class="px-1.5 py-0.5 bg-white border border-purple-200 hover:bg-purple-100 rounded text-purple-800 cursor-pointer">7d</button>
+                </div>
+              </div>
+            </div>
+            <div>
+              <label class="block font-semibold text-purple-950 mb-1">Send Time:</label>
+              <input type="time" id="follow-up-time" value="10:00" onchange="updateFollowUpSchedulePreview()" class="w-full bg-white border border-purple-300 rounded px-2.5 py-1 text-xs font-mono">
+            </div>
+            <div>
+              <label class="block font-semibold text-purple-950 mb-1">Timezone:</label>
+              <select id="follow-up-schedule-timezone" onchange="updateFollowUpSchedulePreview()" class="w-full bg-white border border-purple-300 rounded px-2 py-1 text-xs">
+                <!-- Populated dynamically -->
+              </select>
+            </div>
           </div>
-          <div>
-            <label class="block font-semibold text-purple-950 mb-1">Timezone:</label>
-            <select id="follow-up-schedule-timezone" class="w-full bg-white border border-purple-300 rounded px-2 py-1 text-xs">
-              <!-- Populated dynamically -->
-            </select>
-          </div>
+          <div id="follow-up-schedule-preview" class="text-[11px] font-medium text-purple-800 bg-white/80 border border-purple-200/80 rounded px-2.5 py-1"></div>
         </div>
       </div>
 
@@ -1560,6 +1785,80 @@ Profilent</textarea>
           <i data-lucide="send" class="w-4 h-4"></i>
           <span id="btn-follow-up-label">Dispatch Follow-Up</span>
         </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================================================== -->
+  <!-- MODAL: MASTER GROUP EMAILS LOG                       -->
+  <!-- ==================================================== -->
+  <div id="modal-master-group-log" class="fixed inset-0 bg-black/55 backdrop-blur-[2px] z-[60] hidden flex items-center justify-center p-4" onclick="if(event.target===this) closeMasterGroupLogModal()">
+    <div class="bg-white rounded-2xl shadow-2xl border border-gray-200 w-full max-w-3xl max-h-[85vh] flex flex-col overflow-hidden animate-fadeIn">
+      <div class="px-5 py-3.5 border-b border-gray-200 flex items-center justify-between bg-slate-50/70">
+        <div class="flex items-center space-x-2.5">
+          <div class="w-8 h-8 rounded-lg bg-blue-50 text-[#2a94f4] flex items-center justify-center">
+            <i data-lucide="file-text" class="w-4 h-4"></i>
+          </div>
+          <div>
+            <h3 class="text-sm font-bold text-gray-800" id="master-group-log-title">Group Email Log</h3>
+            <p class="text-[11px] text-gray-500" id="master-group-log-subtitle">0 emails</p>
+          </div>
+        </div>
+        <div class="flex items-center space-x-2">
+          <button onclick="downloadActiveMasterGroupCSV()" class="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-medium flex items-center space-x-1 transition">
+            <i data-lucide="download" class="w-3.5 h-3.5"></i>
+            <span>Download CSV</span>
+          </button>
+          <button onclick="closeMasterGroupLogModal()" class="p-1.5 text-gray-400 hover:text-gray-700 hover:bg-gray-100 rounded-lg transition">
+            <i data-lucide="x" class="w-4 h-4"></i>
+          </button>
+        </div>
+      </div>
+      <div class="flex-1 overflow-y-auto">
+        <table class="min-w-full divide-y divide-gray-200 text-xs">
+          <thead class="bg-gray-50 sticky top-0">
+            <tr>
+              <th class="px-4 py-2 text-left font-semibold text-gray-600">Email Address</th>
+              <th class="px-4 py-2 text-left font-semibold text-gray-600" id="master-group-log-col2">Details</th>
+              <th class="px-4 py-2 text-right font-semibold text-gray-600">Timestamp</th>
+              <th class="px-4 py-2 text-right font-semibold text-gray-600">Action</th>
+            </tr>
+          </thead>
+          <tbody id="master-group-log-tbody" class="divide-y divide-gray-200 bg-white"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================================================== -->
+  <!-- MODAL: MASTER DASHBOARD ADMIN LOGIN                  -->
+  <!-- ==================================================== -->
+  <div id="modal-master-login" class="fixed inset-0 bg-black/60 backdrop-blur-sm z-[60] hidden flex items-center justify-center p-4" onclick="if(event.target===this) closeMasterLoginModal()">
+    <div class="bg-white rounded-2xl shadow-2xl max-w-sm w-full overflow-hidden border border-gray-200 animate-fadeIn">
+      <div class="bg-[#2a94f4] p-5 text-white text-center">
+        <div class="w-12 h-12 bg-white/20 rounded-full flex items-center justify-center mx-auto mb-2.5">
+          <i data-lucide="shield-check" class="w-6 h-6 text-white"></i>
+        </div>
+        <h3 class="text-lg font-bold tracking-tight">Admin</h3>
+        <p class="text-blue-100 text-xs mt-0.5">Admin Login Required</p>
+      </div>
+      <div class="p-5 space-y-3.5">
+        <div id="master-login-error" class="hidden p-2.5 bg-red-50 text-red-700 text-xs rounded-lg border border-red-200 flex items-center space-x-2">
+          <i data-lucide="alert-circle" class="w-4 h-4 flex-shrink-0"></i>
+          <span id="master-login-error-msg">Invalid credentials</span>
+        </div>
+        <div>
+          <label class="block text-[11px] font-semibold text-gray-600 uppercase tracking-wider mb-1">Admin Username</label>
+          <input type="text" id="master-login-username" autocomplete="off" placeholder="Enter admin username" class="w-full px-3 py-2 border border-gray-300 rounded-lg text-xs focus:ring-2 focus:ring-[#2a94f4] focus:outline-none">
+        </div>
+        <div>
+          <label class="block text-[11px] font-semibold text-gray-600 uppercase tracking-wider mb-1">Admin Password</label>
+          <input type="password" id="master-login-password" autocomplete="off" placeholder="Enter admin password" onkeydown="if(event.key==='Enter') handleMasterLogin()" class="w-full px-3 py-2 border border-gray-300 rounded-lg text-xs focus:ring-2 focus:ring-[#2a94f4] focus:outline-none">
+        </div>
+        <div class="flex items-center space-x-2 pt-1">
+          <button type="button" onclick="closeMasterLoginModal()" class="flex-1 py-2 bg-gray-100 hover:bg-gray-200 text-gray-700 font-medium rounded-lg text-xs transition">Cancel</button>
+          <button type="button" onclick="handleMasterLogin()" class="flex-1 py-2 bg-[#2a94f4] hover:bg-[#1b82e2] text-white font-semibold rounded-lg text-xs transition shadow-xs">Unlock Master</button>
+        </div>
       </div>
     </div>
   </div>
@@ -1683,7 +1982,203 @@ Profilent</textarea>
   </div>
 
   <!-- App JavaScript logic -->
-  <script src="/static/js/app.js?v=20261202h"></script>
+  <!-- ==================================================== -->
+  <!-- MODAL: NEW CAMPAIGN NAME PROMPT                      -->
+  <!-- ==================================================== -->
+  <div id="modal-campaign-name-prompt" class="fixed inset-0 bg-slate-900/45 backdrop-blur-[3px] z-[55] hidden flex items-center justify-center p-4" onclick="if(event.target===this) closeCampaignNamePrompt()">
+    <div class="bg-white rounded-2xl shadow-2xl border border-slate-200/90 w-full max-w-md overflow-hidden animate-fadeIn">
+      <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
+        <div class="flex items-center space-x-2.5">
+          <div class="w-7 h-7 rounded-lg bg-blue-50 text-[#2a94f4] flex items-center justify-center">
+            <i data-lucide="sparkles" class="w-3.5 h-3.5"></i>
+          </div>
+          <h3 class="text-sm font-semibold text-slate-900">New Campaign</h3>
+        </div>
+        <button type="button" onclick="closeCampaignNamePrompt()" class="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition cursor-pointer">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+      <div class="p-5 space-y-3">
+        <div>
+          <label class="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-1.5">Campaign Name</label>
+          <input type="text" id="prompt-campaign-name-input" autocomplete="off" onkeydown="if(event.key==='Enter') confirmCreateCampaignName()" placeholder="e.g. Q1 Commercial Outreach" class="w-full text-sm bg-slate-50/60 border border-slate-200 rounded-xl px-3.5 py-2.5 text-slate-900 focus:outline-none focus:bg-white focus:border-[#2a94f4]">
+        </div>
+      </div>
+      <div class="bg-slate-50/70 px-5 py-3 border-t border-slate-100 flex items-center justify-end space-x-2">
+        <button type="button" onclick="closeCampaignNamePrompt()" class="px-3.5 py-1.5 text-xs font-medium text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-xl transition cursor-pointer">Cancel</button>
+        <button type="button" onclick="confirmCreateCampaignName()" class="px-4 py-2 bg-[#2a94f4] hover:bg-[#1b82e2] text-white font-semibold rounded-xl text-xs flex items-center space-x-1.5 transition shadow-sm shadow-blue-500/15 cursor-pointer">
+          <span>Continue</span>
+          <i data-lucide="arrow-right" class="w-3.5 h-3.5"></i>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================================================== -->
+  <!-- MODAL: ADD / EDIT USER (ADMIN DASHBOARD)             -->
+  <!-- ==================================================== -->
+  <div id="modal-user-form" class="fixed inset-0 bg-slate-900/50 backdrop-blur-[2px] z-[65] hidden flex items-center justify-center p-4" onclick="if(event.target===this) closeUserModal()">
+    <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md overflow-hidden animate-fadeIn">
+      <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
+        <div class="flex items-center space-x-2">
+          <div class="w-7 h-7 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center">
+            <i data-lucide="user-cog" class="w-3.5 h-3.5"></i>
+          </div>
+          <h3 id="modal-user-form-title" class="text-sm font-semibold text-slate-900">Add User</h3>
+        </div>
+        <button type="button" onclick="closeUserModal()" class="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition cursor-pointer">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+      <div class="p-5 space-y-3 text-xs">
+        <input type="hidden" id="user-form-id">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-[11px] font-semibold text-slate-600 mb-1">Full Name</label>
+            <input type="text" id="user-form-fullname" placeholder="e.g. Rahul Sharma" class="w-full border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:border-[#2a94f4]">
+          </div>
+          <div>
+            <label class="block text-[11px] font-semibold text-slate-600 mb-1">Username *</label>
+            <input type="text" id="user-form-username" placeholder="e.g. rahul" class="w-full border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:border-[#2a94f4]">
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-[11px] font-semibold text-slate-600 mb-1">Email</label>
+            <input type="email" id="user-form-email" placeholder="rahul@company.com" class="w-full border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:border-[#2a94f4]">
+          </div>
+          <div>
+            <label class="block text-[11px] font-semibold text-slate-600 mb-1">Role</label>
+            <select id="user-form-role" class="w-full border border-slate-200 rounded-xl px-3 py-2 bg-white focus:outline-none focus:border-[#2a94f4]">
+              <option value="User">User</option>
+              <option value="Admin">Admin</option>
+            </select>
+          </div>
+        </div>
+        <div>
+          <label class="block text-[11px] font-semibold text-slate-600 mb-1">Password <span id="user-form-pwd-hint" class="font-normal text-slate-400"></span></label>
+          <input type="password" id="user-form-password" autocomplete="new-password" placeholder="Enter password" class="w-full border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:border-[#2a94f4]">
+        </div>
+        <label class="inline-flex items-center space-x-2 cursor-pointer pt-1">
+          <input type="checkbox" id="user-form-active" checked class="rounded text-[#2a94f4]">
+          <span class="font-medium text-slate-700">Active account</span>
+        </label>
+      </div>
+      <div class="bg-slate-50/70 px-5 py-3 border-t border-slate-100 flex items-center justify-end space-x-2">
+        <button type="button" onclick="closeUserModal()" class="px-3.5 py-1.5 text-xs font-medium text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-xl transition cursor-pointer">Cancel</button>
+        <button type="button" onclick="saveUserForm()" id="btn-save-user" class="px-4 py-2 bg-[#2a94f4] hover:bg-[#1b82e2] text-white font-semibold rounded-xl text-xs transition shadow-sm cursor-pointer">Save User</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================================================== -->
+  <!-- MODAL: USER DETAILS & INDIVIDUAL CAMPAIGNS           -->
+  <!-- ==================================================== -->
+  <div id="modal-user-details" class="fixed inset-0 bg-slate-900/50 backdrop-blur-[2px] z-[64] hidden flex items-center justify-center p-4" onclick="if(event.target===this) closeUserDetailsModal()">
+    <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-4xl max-h-[88vh] flex flex-col overflow-hidden animate-fadeIn">
+      <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
+        <div class="flex items-center space-x-2.5">
+          <div class="w-8 h-8 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
+            <i data-lucide="user" class="w-4 h-4"></i>
+          </div>
+          <div>
+            <h3 id="user-details-title" class="text-sm font-bold text-slate-900">User Details</h3>
+            <p id="user-details-subtitle" class="text-[11px] text-slate-500 font-mono">@username</p>
+          </div>
+        </div>
+        <div class="flex items-center space-x-1.5">
+          <button type="button" id="btn-user-details-edit" class="px-3 py-1.5 bg-white hover:bg-blue-50 text-slate-700 hover:text-[#2a94f4] border border-slate-200 rounded-xl text-xs font-medium transition cursor-pointer">Edit</button>
+          <button type="button" id="btn-user-details-delete" class="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 rounded-xl text-xs font-medium transition cursor-pointer">Delete</button>
+          <button type="button" onclick="closeUserDetailsModal()" class="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition cursor-pointer">
+            <i data-lucide="x" class="w-4 h-4"></i>
+          </button>
+        </div>
+      </div>
+
+      <div class="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          <div class="bg-slate-50 border border-slate-200/80 rounded-xl p-3">
+            <div class="text-[10px] font-semibold uppercase text-slate-400">Role &amp; Status</div>
+            <div id="user-details-role-status" class="font-bold text-slate-800 mt-1">-</div>
+          </div>
+          <div class="bg-blue-50/60 border border-blue-200/80 rounded-xl p-3">
+            <div class="text-[10px] font-semibold uppercase text-blue-700">Working Campaigns</div>
+            <div id="user-details-working" class="text-lg font-bold text-[#2a94f4] mt-0.5">0</div>
+          </div>
+          <div class="bg-emerald-50/60 border border-emerald-200/80 rounded-xl p-3">
+            <div class="text-[10px] font-semibold uppercase text-emerald-700">Campaigns Made</div>
+            <div id="user-details-made" class="text-lg font-bold text-emerald-600 mt-0.5">0</div>
+          </div>
+          <div class="bg-slate-50 border border-slate-200/80 rounded-xl p-3">
+            <div class="text-[10px] font-semibold uppercase text-slate-400">Joined</div>
+            <div id="user-details-created" class="font-semibold text-slate-700 mt-1 truncate">-</div>
+          </div>
+        </div>
+
+        <div class="border border-slate-200 rounded-xl overflow-hidden">
+          <div class="bg-slate-50 px-4 py-2.5 border-b border-slate-200 flex items-center justify-between">
+            <span class="font-bold text-slate-800">Individual User Campaign Data</span>
+            <span id="user-details-campaigns-count" class="text-[11px] text-slate-500">0 records</span>
+          </div>
+          <div class="overflow-x-auto max-h-72">
+            <table class="min-w-full divide-y divide-slate-100 text-xs">
+              <thead class="bg-slate-50/60 sticky top-0">
+                <tr>
+                  <th class="px-3 py-2 text-left font-semibold text-slate-600">Campaign / Session</th>
+                  <th class="px-3 py-2 text-left font-semibold text-slate-600">Sender / Group</th>
+                  <th class="px-3 py-2 text-center font-semibold text-slate-600">Sent / Total</th>
+                  <th class="px-3 py-2 text-center font-semibold text-slate-600">Status</th>
+                  <th class="px-3 py-2 text-left font-semibold text-slate-600">Date</th>
+                </tr>
+              </thead>
+              <tbody id="user-details-campaigns-body" class="divide-y divide-slate-100 bg-white"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================================================== -->
+  <!-- MODAL: GROUP EMAILS PREVIEW (STEP 3)                 -->
+  <!-- ==================================================== -->
+  <div id="modal-group-emails-preview" class="fixed inset-0 bg-slate-900/50 backdrop-blur-[2px] z-[66] hidden flex items-center justify-center p-4" onclick="if(event.target===this) closeGroupEmailsPreviewModal()">
+    <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl max-h-[82vh] flex flex-col overflow-hidden animate-fadeIn">
+      <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
+        <div class="flex items-center space-x-2">
+          <div class="w-7 h-7 rounded-lg bg-blue-50 text-[#2a94f4] flex items-center justify-center">
+            <i data-lucide="users" class="w-3.5 h-3.5"></i>
+          </div>
+          <div>
+            <h3 id="group-emails-preview-title" class="text-sm font-bold text-slate-900">Group Emails Preview</h3>
+            <p id="group-emails-preview-subtitle" class="text-[11px] text-slate-500">0 recipients</p>
+          </div>
+        </div>
+        <button type="button" onclick="closeGroupEmailsPreviewModal()" class="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition cursor-pointer">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+      <div class="flex-1 overflow-y-auto">
+        <table class="min-w-full divide-y divide-slate-100 text-xs">
+          <thead class="bg-slate-50 sticky top-0">
+            <tr>
+              <th class="px-4 py-2 text-left font-semibold text-slate-600">#</th>
+              <th class="px-4 py-2 text-left font-semibold text-slate-600">Email</th>
+              <th class="px-4 py-2 text-left font-semibold text-slate-600">Name</th>
+              <th class="px-4 py-2 text-left font-semibold text-slate-600">Company</th>
+              <th class="px-4 py-2 text-left font-semibold text-slate-600">Assigned Sender</th>
+            </tr>
+          </thead>
+          <tbody id="group-emails-preview-body" class="divide-y divide-slate-100 bg-white"></tbody>
+        </table>
+      </div>
+      <div class="bg-slate-50/70 px-5 py-3 border-t border-slate-100 flex justify-end">
+        <button type="button" onclick="closeGroupEmailsPreviewModal()" class="px-4 py-1.5 bg-slate-200/70 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-medium transition cursor-pointer">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/js/app.js?v=20261209b"></script>
   <script>
     lucide.createIcons();
   </script>

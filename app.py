@@ -19,8 +19,9 @@ from data_manager import (
     get_groups, get_group, create_group, update_group, delete_group,
     remove_emails_from_group, is_email_bounced, get_bounced_emails,
     get_invalid_emails, record_invalid_emails, get_validated_emails,
-    record_validated_emails, upsert_validated_group,
+    record_validated_emails, upsert_validated_group, delete_master_email,
     get_scheduled_jobs, create_scheduled_job, cancel_scheduled_job,
+    get_users, add_user, update_user, delete_user, authenticate_user,
     now_text, today_text
 )
 from validator_engine import validate_emails_batch, validate_single_email
@@ -80,20 +81,51 @@ def _load_active_tokens() -> set:
         pass
     return set()
 
+TOKEN_USERS_FILE = BASE_DIR / "data" / "token_users.json"
+
+def _load_token_users() -> dict[str, dict]:
+    try:
+        if TOKEN_USERS_FILE.exists():
+            import json
+            with open(TOKEN_USERS_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict):
+                    return data
+    except Exception:
+        pass
+    return {}
+
 def _save_active_tokens():
     try:
         import json
         TOKENS_FILE.parent.mkdir(parents=True, exist_ok=True)
         with open(TOKENS_FILE, "w", encoding="utf-8") as f:
             json.dump(list(ACTIVE_TOKENS), f)
+        with open(TOKEN_USERS_FILE, "w", encoding="utf-8") as f:
+            json.dump(TOKEN_USERS, f)
     except Exception:
         pass
 
 ACTIVE_TOKENS = _load_active_tokens()
+TOKEN_USERS: dict[str, dict] = _load_token_users()
+
+def _get_username_from_auth(authorization: Optional[str]) -> str:
+    if authorization and authorization.startswith("Bearer "):
+        tok = authorization.split("Bearer ")[1].strip()
+        u = TOKEN_USERS.get(tok)
+        if u and u.get("username"):
+            return u["username"]
+    return "Admin"
 
 # Models
 class LoginRequest(BaseModel):
     username: str
+    password: str
+
+class RegisterRequest(BaseModel):
+    full_name: Optional[str] = ""
+    username: str
+    email: Optional[str] = ""
     password: str
 
 class SenderCreate(BaseModel):
@@ -106,6 +138,7 @@ class SenderCreate(BaseModel):
     sent_folder: Optional[str] = "INBOX.Sent"
     max_emails: Optional[int] = 200
     password: Optional[str] = ""
+    signature: Optional[str] = ""
     is_active: Optional[bool] = True
 
 class SenderUpdate(BaseModel):
@@ -118,6 +151,7 @@ class SenderUpdate(BaseModel):
     sent_folder: Optional[str] = None
     max_emails: Optional[int] = None
     password: Optional[str] = None
+    signature: Optional[str] = None
     is_active: Optional[bool] = None
 
 class TestConnectionRequest(BaseModel):
@@ -212,8 +246,24 @@ class NgrokConfigRequest(BaseModel):
     auto_start: Optional[bool] = None
     custom_domain: Optional[str] = None
 
-# Auth dependency
-def verify_admin(authorization: Optional[str] = Header(None)):
+class UserCreateRequest(BaseModel):
+    username: str
+    password: str
+    full_name: Optional[str] = ""
+    email: Optional[str] = ""
+    role: Optional[str] = "User"
+    is_active: Optional[bool] = True
+
+class UserUpdateRequest(BaseModel):
+    username: Optional[str] = None
+    password: Optional[str] = None
+    full_name: Optional[str] = None
+    email: Optional[str] = None
+    role: Optional[str] = None
+    is_active: Optional[bool] = None
+
+# Auth dependency (Master Dashboard requires Admin Bearer token; Campaign section is open)
+def verify_master_admin(authorization: Optional[str] = Header(None)):
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Unauthorized: Please log in as Admin.")
     token = authorization.split("Bearer ")[1].strip()
@@ -221,27 +271,73 @@ def verify_admin(authorization: Optional[str] = Header(None)):
         raise HTTPException(status_code=401, detail="Session expired or invalid. Please log in again.")
     return True
 
+def verify_admin():
+    return True
+
 # --------------------------------------------------
 # FRONTEND ROOT ROUTE
 # --------------------------------------------------
 @app.get("/", response_class=HTMLResponse)
 def index_page(request: Request):
-    return templates.TemplateResponse("index.html", {"request": request})
+    return templates.TemplateResponse(
+        "index.html",
+        {"request": request},
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate"}
+    )
 
 # --------------------------------------------------
 # AUTH ENDPOINTS
 # --------------------------------------------------
-@app.post("/api/login")
-def login(req: LoginRequest):
-    # Requirement from paper: Username: Admin, Password: PPL123
-    if req.username.strip() == "Admin" and req.password == "PPL123":
+@app.post("/api/register")
+def register_user(req: RegisterRequest):
+    """Allow a new user to self-register, save to Users DB, and open their own campaign workspace."""
+    username = (req.username or "").strip()
+    email = (req.email or "").strip().lower()
+    password = (req.password or "").strip()
+    if not username and email:
+        username = email.split("@")[0]
+    if not username:
+        raise HTTPException(status_code=400, detail="Username is required.")
+    if len(password) < 4:
+        raise HTTPException(status_code=400, detail="Password must be at least 4 characters.")
+    if email and any((u.get("email") or "").strip().lower() == email for u in get_users()):
+        raise HTTPException(status_code=400, detail=f"Email '{email}' is already registered.")
+    try:
+        u = add_user({
+            "username": username,
+            "password": password,
+            "full_name": (req.full_name or username).strip(),
+            "email": email,
+            "role": "User",
+            "is_active": True,
+        })
+        user_info = {
+            "id": u["id"],
+            "username": u["username"],
+            "email": u.get("email", ""),
+            "role": u.get("role", "User"),
+            "full_name": u.get("full_name", u["username"]),
+        }
         token = str(uuid.uuid4())
         ACTIVE_TOKENS.add(token)
+        TOKEN_USERS[token] = user_info
+        _save_active_tokens()
+        return {"success": True, "token": token, "user": user_info}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+@app.post("/api/login")
+def login(req: LoginRequest):
+    user = authenticate_user(req.username, req.password)
+    if user:
+        token = str(uuid.uuid4())
+        ACTIVE_TOKENS.add(token)
+        TOKEN_USERS[token] = user
         _save_active_tokens()
         return {
             "success": True,
             "token": token,
-            "user": {"username": "Admin", "role": "Administrator"}
+            "user": user
         }
     raise HTTPException(status_code=401, detail="Invalid username or password.")
 
@@ -250,12 +346,15 @@ def logout(authorization: Optional[str] = Header(None)):
     if authorization and authorization.startswith("Bearer "):
         token = authorization.split("Bearer ")[1].strip()
         ACTIVE_TOKENS.discard(token)
+        TOKEN_USERS.pop(token, None)
         _save_active_tokens()
     return {"success": True, "message": "Logged out successfully."}
 
 @app.get("/api/me")
-def check_me(auth: bool = Depends(verify_admin)):
-    return {"authenticated": True, "user": {"username": "Admin", "role": "Administrator"}}
+def check_me(authorization: Optional[str] = Header(None), auth: bool = Depends(verify_master_admin)):
+    tok = authorization.split("Bearer ")[1].strip() if authorization and authorization.startswith("Bearer ") else ""
+    user = TOKEN_USERS.get(tok) or {"username": "Admin", "role": "Administrator"}
+    return {"authenticated": True, "user": user}
 
 # --------------------------------------------------
 # SENDER (FROM) IDS ENDPOINTS
@@ -518,9 +617,52 @@ def import_mapped_csv_contacts(req: CsvImportMappedRequest, auth: bool = Depends
 # --------------------------------------------------
 # EMAIL VALIDATOR (RFC + DNS MX)
 # --------------------------------------------------
+def _filter_bounced_recipients(recipients: list[dict]) -> tuple[list[dict], list[str]]:
+    """Filter out previously bounced emails in O(N) with a single bounced-set lookup."""
+    bounced_set = {k.strip().lower() for k in get_bounced_emails().keys() if k}
+    if not bounced_set:
+        return recipients, []
+    clean = []
+    skipped = []
+    for r in recipients:
+        em = (r.get("email") or "").strip().lower()
+        if em and em in bounced_set:
+            skipped.append(em)
+        else:
+            clean.append(r)
+    return clean, skipped
+
+@app.get("/api/bounced-set")
+def get_bounced_email_set(auth: bool = Depends(verify_admin)):
+    """Return normalized list of previously bounced emails for fast client-side pre-filtering."""
+    return {"emails": sorted({k.strip().lower() for k in get_bounced_emails().keys() if k})}
+
 @app.post("/api/validate")
 def validate_emails(req: ValidateRequest, auth: bool = Depends(verify_admin)):
-    results = validate_emails_batch(req.emails, check_mx=req.check_mx)
+    bounced_set = {k.strip().lower() for k in get_bounced_emails().keys() if k}
+    non_bounced = []
+    bounced_rejected = []
+    for raw in req.emails:
+        em = (raw or "").strip().lower()
+        if em and em in bounced_set:
+            bounced_rejected.append({
+                "email": em,
+                "status": "bounced",
+                "is_valid": False,
+                "reason": "Previously bounced (automatically rejected)",
+                "mx_records": []
+            })
+        else:
+            non_bounced.append(raw)
+
+    results = validate_emails_batch(non_bounced, check_mx=req.check_mx) if non_bounced else {
+        "valid_emails": [],
+        "invalid_emails": [],
+        "all_results": []
+    }
+    if bounced_rejected:
+        results["invalid_emails"] = bounced_rejected + results.get("invalid_emails", [])
+        results["all_results"] = bounced_rejected + results.get("all_results", [])
     return results
 
 @app.post("/api/validate/export")
@@ -548,7 +690,7 @@ def export_validated_csv(req: ValidateRequest, auth: bool = Depends(verify_admin
 # SENDING ENGINE (Direct Sent & Validated Sent)
 # --------------------------------------------------
 @app.post("/api/send")
-def trigger_send(req: SendRequest, auth: bool = Depends(verify_admin)):
+def trigger_send(req: SendRequest, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
     recipients = req.recipients
     if not recipients:
         raise HTTPException(status_code=400, detail="No recipients provided.")
@@ -557,10 +699,9 @@ def trigger_send(req: SendRequest, auth: bool = Depends(verify_admin)):
     if len(recipients) > 200:
         raise HTTPException(status_code=400, detail="Batch size exceeds safe limit (max 200 at a time).")
 
-    # Always filter out previously bounced emails so they are never sent again
-    bounced_filtered = [r for r in recipients if not is_email_bounced(r.get("email", ""))]
-    bounced_skipped = len(recipients) - len(bounced_filtered)
-    recipients = bounced_filtered
+    # Always filter out previously bounced emails in a single lookup so they are never sent again
+    recipients, bounced_skipped_list = _filter_bounced_recipients(recipients)
+    bounced_skipped = len(bounced_skipped_list)
     if not recipients:
         raise HTTPException(status_code=400, detail="All selected recipient emails have previously bounced and are suppressed.")
 
@@ -599,6 +740,7 @@ def trigger_send(req: SendRequest, auth: bool = Depends(verify_admin)):
         "id": session_id,
         "name": req.session_name or f"Mailmerge Session ({req.type.title()} - {len(recipients)} To)",
         "type": req.type,
+        "created_by": _get_username_from_auth(authorization),
         "sender_email": primary_sender,
         "subject": req.subject,
         "group_id": req.group_id,
@@ -659,8 +801,11 @@ def get_send_status(session_id: str, auth: bool = Depends(verify_admin)):
 # DASHBOARD MAILMERGE (Sessions & Analytics)
 # --------------------------------------------------
 @app.get("/api/dashboard/stats")
-def get_dashboard_stats(auth: bool = Depends(verify_admin)):
+def get_dashboard_stats(scope: Optional[str] = None, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
     sessions = get_sessions()
+    if scope == "user":
+        uname_l = _get_username_from_auth(authorization).strip().lower()
+        sessions = [s for s in sessions if (s.get("created_by") or "admin").strip().lower() == uname_l]
     senders = get_senders()
     daily_counts = load_daily_counts()
 
@@ -688,8 +833,12 @@ def get_dashboard_stats(auth: bool = Depends(verify_admin)):
     }
 
 @app.get("/api/dashboard/sessions")
-def list_sessions(auth: bool = Depends(verify_admin)):
-    return get_sessions()
+def list_sessions(scope: Optional[str] = None, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
+    sessions = get_sessions()
+    if scope == "user":
+        uname_l = _get_username_from_auth(authorization).strip().lower()
+        sessions = [s for s in sessions if (s.get("created_by") or "admin").strip().lower() == uname_l]
+    return sessions
 
 @app.get("/api/dashboard/sessions/{session_id}")
 def view_session_detail(session_id: str, auth: bool = Depends(verify_admin)):
@@ -743,13 +892,13 @@ def list_scheduled_jobs(auth: bool = Depends(verify_admin)):
     return get_scheduled_jobs()
 
 @app.post("/api/schedule")
-def schedule_send_job(req: ScheduleSendRequest, auth: bool = Depends(verify_admin)):
+def schedule_send_job(req: ScheduleSendRequest, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
     try:
         ts = parse_target_timestamp(req.scheduled_time, req.timezone)
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Invalid scheduled time format or timezone: {e}")
 
-    recipients = [r for r in req.recipients if not is_email_bounced(r.get("email", ""))]
+    recipients, _bounced_skipped = _filter_bounced_recipients(req.recipients)
     if not recipients:
         raise HTTPException(status_code=400, detail="All selected recipient emails have previously bounced and are suppressed.")
 
@@ -766,6 +915,7 @@ def schedule_send_job(req: ScheduleSendRequest, auth: bool = Depends(verify_admi
 
     job = create_scheduled_job({
         "session_name": req.session_name,
+        "created_by": _get_username_from_auth(authorization),
         "type": req.type,
         "group_id": req.group_id,
         "group_name": req.group_name or "Custom Group",
@@ -848,8 +998,8 @@ def create_follow_up(req: FollowUpRequest, auth: bool = Depends(verify_admin)):
                         "company_name": c.get("company_name", "")
                     })
 
-    # Exclude any previously bounced emails from follow-ups
-    recipients = [r for r in recipients if not is_email_bounced(r.get("email", ""))]
+    # Exclude any previously bounced emails from follow-ups in a single lookup
+    recipients, _bounced_skipped = _filter_bounced_recipients(recipients)
 
     if not recipients:
         raise HTTPException(status_code=400, detail="No recipients match the follow-up criteria.")
@@ -969,19 +1119,15 @@ def commit_validation_results(req: ValidateCommitRequest, auth: bool = Depends(v
     if req.group_id and invalid_set:
         remove_emails_from_group(req.group_id, invalid_set)
 
-    # 4. Save invalid emails in DB for Master Dashboard
-    if req.invalid_emails:
-        record_invalid_emails(req.invalid_emails, source=source_label)
-
     return {
         "success": True,
         "validated_group": validated_group,
         "valid_recorded": len(req.valid_emails),
-        "invalid_recorded": len(req.invalid_emails)
+        "invalid_removed": len(req.invalid_emails)
     }
 
 @app.get("/api/master/suppression")
-def get_master_suppression(auth: bool = Depends(verify_admin)):
+def get_master_suppression(auth: bool = Depends(verify_master_admin)):
     """Return all invalid, bounced, and validated emails for the Master Dashboard."""
     invalid_list = list(get_invalid_emails().values())
     bounced_list = list(get_bounced_emails().values())
@@ -993,8 +1139,153 @@ def get_master_suppression(auth: bool = Depends(verify_admin)):
         "validated_count": len(validated_list)
     }
 
+@app.delete("/api/master/emails/{category}")
+def clear_master_emails(category: str, auth: bool = Depends(verify_master_admin)):
+    """Clear all emails in a Master Dashboard category (invalid, bounced, validated)."""
+    if category not in ("invalid", "bounced", "validated"):
+        raise HTTPException(status_code=400, detail="Invalid category.")
+    delete_master_email(category, None)
+    return {"success": True, "category": category}
+
+@app.delete("/api/master/emails/{category}/{email:path}")
+def remove_single_master_email(category: str, email: str, auth: bool = Depends(verify_master_admin)):
+    """Delete a single email from a Master Dashboard category (invalid, bounced, validated)."""
+    if category not in ("invalid", "bounced", "validated"):
+        raise HTTPException(status_code=400, detail="Invalid category.")
+    removed = delete_master_email(category, email)
+    if not removed:
+        raise HTTPException(status_code=404, detail="Email not found.")
+    return {"success": True, "category": category, "email": email}
+
+@app.get("/api/users")
+def list_users(auth: bool = Depends(verify_master_admin)):
+    """List all users with per-user campaign counts (working and made)."""
+    users = get_users()
+    sessions = get_sessions()
+    jobs = get_scheduled_jobs()
+
+    enriched = []
+    for u in users:
+        uname_l = (u.get("username") or "").strip().lower()
+        user_sessions = [
+            s for s in sessions
+            if (s.get("created_by") or "admin").strip().lower() == uname_l
+        ]
+        user_jobs = [
+            j for j in jobs
+            if (j.get("created_by") or "admin").strip().lower() == uname_l
+        ]
+        working_sessions = sum(1 for s in user_sessions if s.get("status") == "in_progress")
+        working_jobs = sum(1 for j in user_jobs if j.get("status") in ("scheduled", "in_progress"))
+        campaigns_working = working_sessions + working_jobs
+        campaigns_made = len(user_sessions) + sum(1 for j in user_jobs if j.get("status") == "scheduled")
+
+        enriched.append({
+            "id": u["id"],
+            "username": u["username"],
+            "full_name": u.get("full_name", u["username"]),
+            "email": u.get("email", ""),
+            "role": u.get("role", "User"),
+            "is_active": u.get("is_active", True),
+            "created_at": u.get("created_at", ""),
+            "campaigns_working": campaigns_working,
+            "campaigns_made": campaigns_made,
+        })
+    return enriched
+
+@app.post("/api/users")
+def create_user_endpoint(req: UserCreateRequest, auth: bool = Depends(verify_master_admin)):
+    try:
+        u = add_user(req.dict())
+        safe_u = {k: v for k, v in u.items() if k != "password"}
+        return {"success": True, "user": safe_u}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+@app.get("/api/users/{user_id}/details")
+def get_user_details(user_id: str, auth: bool = Depends(verify_master_admin)):
+    """Return user details and all campaign sessions & scheduled jobs created by that user."""
+    users = get_users()
+    target = next((u for u in users if u["id"] == user_id), None)
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    uname_l = (target.get("username") or "").strip().lower()
+    sessions = get_sessions()
+    jobs = get_scheduled_jobs()
+
+    user_sessions = [
+        {
+            "id": s.get("id"),
+            "name": s.get("name"),
+            "type": s.get("type", "direct"),
+            "sender_email": s.get("sender_email", ""),
+            "group_name": s.get("group_name"),
+            "total_recipients": s.get("total_recipients", 0),
+            "sent_count": s.get("sent_count", 0),
+            "failed_count": s.get("failed_count", 0),
+            "status": s.get("status", "completed"),
+            "created_at": s.get("created_at", ""),
+        }
+        for s in sessions
+        if (s.get("created_by") or "admin").strip().lower() == uname_l
+    ]
+    user_jobs = [
+        {
+            "id": j.get("id"),
+            "session_name": j.get("session_name") or j.get("group_name") or "Scheduled Campaign",
+            "group_name": j.get("group_name", ""),
+            "scheduled_time_str": j.get("scheduled_time_str", ""),
+            "timezone": j.get("timezone", "UTC"),
+            "recipients_count": len(j.get("recipients") or []),
+            "status": j.get("status", "scheduled"),
+        }
+        for j in jobs
+        if (j.get("created_by") or "admin").strip().lower() == uname_l
+    ]
+
+    working_count = sum(1 for s in user_sessions if s["status"] == "in_progress") + sum(1 for j in user_jobs if j["status"] in ("scheduled", "in_progress"))
+    made_count = len(user_sessions) + sum(1 for j in user_jobs if j["status"] == "scheduled")
+
+    return {
+        "user": {
+            "id": target["id"],
+            "username": target["username"],
+            "full_name": target.get("full_name", target["username"]),
+            "email": target.get("email", ""),
+            "role": target.get("role", "User"),
+            "is_active": target.get("is_active", True),
+            "created_at": target.get("created_at", ""),
+            "campaigns_working": working_count,
+            "campaigns_made": made_count,
+        },
+        "sessions": user_sessions,
+        "scheduled_jobs": user_jobs,
+    }
+
+@app.put("/api/users/{user_id}")
+def update_user_endpoint(user_id: str, req: UserUpdateRequest, auth: bool = Depends(verify_master_admin)):
+    try:
+        u = update_user(user_id, req.dict(exclude_unset=True))
+        safe_u = {k: v for k, v in u.items() if k != "password"}
+        return {"success": True, "user": safe_u}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+@app.delete("/api/users/{user_id}")
+def delete_user_endpoint(user_id: str, auth: bool = Depends(verify_master_admin)):
+    try:
+        ok = delete_user(user_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="User not found.")
+        return {"success": True, "message": "User deleted."}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
 @app.get("/api/master/overview")
-def get_master_overview(auth: bool = Depends(verify_admin)):
+def get_master_overview(auth: bool = Depends(verify_master_admin)):
     """Return every single piece of project information for the Master Dashboard."""
     sessions = get_sessions()
     senders = get_senders()

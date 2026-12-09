@@ -1,5 +1,65 @@
 [
   {
+    "id": "SES-20261207-163626",
+    "name": "Campaign 1",
+    "type": "validated",
+    "created_at": "2026-12-07T16:36:27+05:30",
+    "sender_email": "harshit@profilent.tech",
+    "subject": "Hi {first_name}, can we connect?",
+    "group_id": "grp-default",
+    "group_name": "Group 1",
+    "pause_seconds": 120.0,
+    "is_follow_up": false,
+    "follow_up_to": null,
+    "total_recipients": 1,
+    "valid_count": 1,
+    "invalid_count": 0,
+    "sent_count": 1,
+    "failed_count": 0,
+    "status": "completed",
+    "details": [
+      {
+        "recipient": "shailendrasinghdeo369@gmail.com",
+        "name": "john doe",
+        "company": "Partners Commercial Cleaning",
+        "sender": "harshit@profilent.tech",
+        "status": "sent",
+        "details": "SMTP accepted the message.",
+        "timestamp": "16:36:31"
+      }
+    ]
+  },
+  {
+    "id": "SES-20261207-152310",
+    "name": "Campaign 4",
+    "type": "validated",
+    "created_at": "2026-12-07T15:23:10+05:30",
+    "sender_email": "harshit@profilent.tech",
+    "subject": "Hi {first_name}, can we connect?",
+    "group_id": null,
+    "group_name": null,
+    "pause_seconds": 120.0,
+    "is_follow_up": false,
+    "follow_up_to": null,
+    "total_recipients": 1,
+    "valid_count": 1,
+    "invalid_count": 0,
+    "sent_count": 1,
+    "failed_count": 0,
+    "status": "completed",
+    "details": [
+      {
+        "recipient": "shailendrasinghdeo369@gmail.com",
+        "name": "",
+        "company": "",
+        "sender": "harshit@profilent.tech",
+        "status": "sent",
+        "details": "SMTP accepted the message.",
+        "timestamp": "15:23:13"
+      }
+    ]
+  },
+  {
     "id": "SES-20261202-111514",
     "name": "Scheduled Holiday Blast",
     "type": "direct",

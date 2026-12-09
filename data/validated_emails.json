@@ -4,7 +4,186 @@
     "mx_records": [
       "gmail-smtp-in.l.google.com"
     ],
-    "source": "Campaign 2",
-    "validated_at": "2026-12-03T18:14:42+05:30"
+    "source": "Campaign45",
+    "validated_at": "2026-12-08T17:28:38+05:30"
+  },
+  "rudrasinghdeo369@gmail.com": {
+    "email": "rudrasinghdeo369@gmail.com",
+    "mx_records": [
+      "gmail-smtp-in.l.google.com"
+    ],
+    "source": "Campaign 5",
+    "validated_at": "2026-12-07T15:26:00+05:30"
+  },
+  "priyanka.profilent@gmail.com": {
+    "email": "priyanka.profilent@gmail.com",
+    "mx_records": [
+      "gmail-smtp-in.l.google.com"
+    ],
+    "source": "Test campaign",
+    "validated_at": "2026-12-07T15:33:51+05:30"
+  },
+  "shailendra.profilent@gmail.com": {
+    "email": "shailendra.profilent@gmail.com",
+    "mx_records": [
+      "gmail-smtp-in.l.google.com"
+    ],
+    "source": "Test campaign",
+    "validated_at": "2026-12-07T16:05:06+05:30"
+  },
+  "alex.cleaning@example.com": {
+    "email": "alex.cleaning@example.com",
+    "mx_records": [
+      ""
+    ],
+    "source": "Campaign45",
+    "validated_at": "2026-12-08T16:55:28+05:30"
+  },
+  "sarah.cleaning@example.com": {
+    "email": "sarah.cleaning@example.com",
+    "mx_records": [
+      ""
+    ],
+    "source": "Campaign45",
+    "validated_at": "2026-12-08T16:55:28+05:30"
+  },
+  "mike.cleaning@example.com": {
+    "email": "mike.cleaning@example.com",
+    "mx_records": [
+      ""
+    ],
+    "source": "Campaign45",
+    "validated_at": "2026-12-08T16:55:28+05:30"
+  },
+  "ken@profilent.tech": {
+    "email": "ken@profilent.tech",
+    "mx_records": [
+      "smtp.hostinger.com"
+    ],
+    "source": "MyCampaign369",
+    "validated_at": "2026-12-09T10:10:05+05:30"
+  },
+  "hc@profilent.io": {
+    "email": "hc@profilent.io",
+    "mx_records": [
+      "smtp.hostinger.com"
+    ],
+    "source": "MyCampaign369",
+    "validated_at": "2026-12-09T10:10:05+05:30"
+  },
+  "hj@profilent.io": {
+    "email": "hj@profilent.io",
+    "mx_records": [
+      "smtp.hostinger.com"
+    ],
+    "source": "MyCampaign369",
+    "validated_at": "2026-12-09T10:10:05+05:30"
+  },
+  "himanshu@profilent.io": {
+    "email": "himanshu@profilent.io",
+    "mx_records": [
+      "smtp.hostinger.com"
+    ],
+    "source": "MyCampaign369",
+    "validated_at": "2026-12-09T10:10:05+05:30"
+  },
+  "himanshu.joshi@profilent.com": {
+    "email": "himanshu.joshi@profilent.com",
+    "mx_records": [
+      "mx1.hostinger.com",
+      "mx2.hostinger.com"
+    ],
+    "source": "MyCampaign369",
+    "validated_at": "2026-12-09T10:10:05+05:30"
+  },
+  "ken@profilent.io": {
+    "email": "ken@profilent.io",
+    "mx_records": [
+      "smtp.hostinger.com"
+    ],
+    "source": "MyCampaign369",
+    "validated_at": "2026-12-09T10:10:05+05:30"
+  },
+  "shailendrasinghdeo437@gmail.com": {
+    "email": "shailendrasinghdeo437@gmail.com",
+    "mx_records": [
+      "gmail-smtp-in.l.google.com"
+    ],
+    "source": "MyCampaign369",
+    "validated_at": "2026-12-09T10:10:05+05:30"
+  },
+  "tikam.profilent@gmail.com": {
+    "email": "tikam.profilent@gmail.com",
+    "mx_records": [
+      "gmail-smtp-in.l.google.com"
+    ],
+    "source": "MyCampaign369",
+    "validated_at": "2026-12-09T10:10:05+05:30"
+  },
+  "harsh.k@profilent.tech": {
+    "email": "harsh.k@profilent.tech",
+    "mx_records": [
+      "smtp.hostinger.com"
+    ],
+    "source": "MyCampaign369",
+    "validated_at": "2026-12-09T10:10:05+05:30"
+  },
+  "harsh@profilent.tech": {
+    "email": "harsh@profilent.tech",
+    "mx_records": [
+      "smtp.hostinger.com"
+    ],
+    "source": "MyCampaign369",
+    "validated_at": "2026-12-09T10:10:05+05:30"
+  },
+  "p.harshit@profilent.tech": {
+    "email": "p.harshit@profilent.tech",
+    "mx_records": [
+      "smtp.hostinger.com"
+    ],
+    "source": "MyCampaign369",
+    "validated_at": "2026-12-09T10:10:05+05:30"
+  },
+  "kumar.harshit@profilent.tech": {
+    "email": "kumar.harshit@profilent.tech",
+    "mx_records": [
+      "smtp.hostinger.com"
+    ],
+    "source": "MyCampaign369",
+    "validated_at": "2026-12-09T10:10:05+05:30"
+  },
+  "joshi.himanshu@profilent.tech": {
+    "email": "joshi.himanshu@profilent.tech",
+    "mx_records": [
+      "smtp.hostinger.com"
+    ],
+    "source": "MyCampaign369",
+    "validated_at": "2026-12-09T10:10:05+05:30"
+  },
+  "h.joshi@profilent.tech": {
+    "email": "h.joshi@profilent.tech",
+    "mx_records": [
+      "smtp.hostinger.com"
+    ],
+    "source": "MyCampaign369",
+    "validated_at": "2026-12-09T10:10:05+05:30"
+  },
+  "k.harshit@profilent.tech": {
+    "email": "k.harshit@profilent.tech",
+    "mx_records": [
+      "smtp.hostinger.com"
+    ],
+    "source": "MyCampaign369",
+    "validated_at": "2026-12-09T10:10:05+05:30"
+  },
+  "abc@xyz.com": {
+    "email": "abc@xyz.com",
+    "mx_records": [
+      "alt2.aspmx.l.google.com",
+      "aspmx3.googlemail.com",
+      "aspmx.l.google.com"
+    ],
+    "source": "MyCampaign369",
+    "validated_at": "2026-12-09T10:10:05+05:30"
   }
 }

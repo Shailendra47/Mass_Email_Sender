@@ -48,6 +48,7 @@ SENDERS_JSON = DATA_DIR / "senders.json"
 SESSIONS_JSON = DATA_DIR / "sessions.json"
 DRAFTS_JSON = DATA_DIR / "drafts.json"
 GROUPS_JSON = DATA_DIR / "groups.json"
+USERS_JSON = DATA_DIR / "users.json"
 SCHEDULES_JSON = DATA_DIR / "scheduled_jobs.json"
 BOUNCED_JSON = DATA_DIR / "bounced_emails.json"
 INVALID_JSON = DATA_DIR / "invalid_emails.json"
@@ -242,6 +243,7 @@ def add_sender(data: dict) -> dict:
         "sent_folder": data.get("sent_folder", "INBOX.Sent").strip(),
         "max_emails": int(data.get("max_emails") or 200),
         "password": data.get("password", "").strip(),
+        "signature": (data.get("signature") or "").strip(),
         "is_active": data.get("is_active", True),
         "created_at": now_text()
     }
@@ -277,6 +279,8 @@ def update_sender(sender_id: str, data: dict) -> dict:
         target["max_emails"] = int(data["max_emails"])
     if "password" in data and data["password"]:
         target["password"] = data["password"].strip()
+    if "signature" in data and data["signature"] is not None:
+        target["signature"] = data["signature"].strip()
     if "is_active" in data:
         target["is_active"] = bool(data["is_active"])
 
@@ -701,6 +705,29 @@ def record_validated_emails(items: list[dict], source: str = "Email Validator"):
             _write_json_cached(VALIDATED_JSON, val)
             mongo_store.save_singleton("validated_emails", "validated_list", val)
 
+def delete_master_email(category: str, email: str | None = None) -> bool:
+    """Delete a single email or clear all emails in 'invalid', 'bounced', or 'validated'."""
+    config = {
+        "invalid": (get_invalid_emails, INVALID_JSON, "invalid_emails", "invalid_list"),
+        "bounced": (get_bounced_emails, BOUNCED_JSON, "bounced_emails", "suppressed_list"),
+        "validated": (get_validated_emails, VALIDATED_JSON, "validated_emails", "validated_list"),
+    }
+    if category not in config:
+        return False
+    getter, json_path, col_name, doc_id = config[category]
+    with _DATA_LOCK:
+        data = getter()
+        if email is None:
+            data = {}
+        else:
+            clean = email.strip().lower()
+            if clean not in data:
+                return False
+            del data[clean]
+        _write_json_cached(json_path, data)
+        mongo_store.save_singleton(col_name, doc_id, data)
+    return True
+
 def upsert_validated_group(base_name: str, contacts: list[dict]) -> dict | None:
     """Create or update a separate Contact Group containing only validated emails."""
     if not contacts:
@@ -801,3 +828,116 @@ def cancel_scheduled_job(job_id: str) -> bool:
                 save_scheduled_jobs(jobs)
                 return True
     return False
+
+# --------------------------------------------------
+# USERS MANAGEMENT (MongoDB Atlas + JSON Fallback)
+# --------------------------------------------------
+def get_users() -> list[dict]:
+    local_users = _read_json_cached(USERS_JSON, list) if USERS_JSON.exists() else []
+    mongo_users = mongo_store.load_collection_list("users", key_field="id", local_fallback=local_users)
+    if mongo_users is not None:
+        users = mongo_users
+        if users:
+            _write_json_cached(USERS_JSON, users)
+    else:
+        users = local_users
+
+    if not users:
+        users = [{
+            "id": "u-admin",
+            "username": "Admin",
+            "password": "",
+            "full_name": "Administrator",
+            "email": "",
+            "role": "Admin",
+            "is_active": True,
+            "created_at": now_text(),
+        }]
+        save_users(users)
+    return users
+
+def save_users(users: list[dict]):
+    _write_json_cached(USERS_JSON, users)
+    mongo_store.sync_collection_list("users", users, key_field="id")
+
+def add_user(data: dict) -> dict:
+    users = get_users()
+    username = (data.get("username") or "").strip()
+    if not username:
+        raise ValueError("Username is required.")
+    if any((u.get("username") or "").strip().lower() == username.lower() for u in users):
+        raise ValueError(f"User '{username}' already exists.")
+    password = (data.get("password") or "").strip()
+    if not password:
+        raise ValueError("Password is required.")
+
+    new_user = {
+        "id": f"u-{str(uuid.uuid4())[:8]}",
+        "username": username,
+        "password": password,
+        "full_name": (data.get("full_name") or username).strip(),
+        "email": (data.get("email") or "").strip(),
+        "role": (data.get("role") or "User").strip() or "User",
+        "is_active": bool(data.get("is_active", True)),
+        "created_at": now_text(),
+    }
+    users.append(new_user)
+    save_users(users)
+    return new_user
+
+def update_user(user_id: str, updates: dict) -> dict:
+    users = get_users()
+    new_username = updates.get("username")
+    if new_username is not None:
+        new_username = new_username.strip()
+        if not new_username:
+            raise ValueError("Username cannot be empty.")
+        if any(u["id"] != user_id and (u.get("username") or "").strip().lower() == new_username.lower() for u in users):
+            raise ValueError(f"User '{new_username}' already exists.")
+
+    for u in users:
+        if u["id"] == user_id:
+            if new_username is not None:
+                u["username"] = new_username
+            if "full_name" in updates and updates["full_name"] is not None:
+                u["full_name"] = updates["full_name"].strip()
+            if "email" in updates and updates["email"] is not None:
+                u["email"] = updates["email"].strip()
+            if "role" in updates and updates["role"] is not None:
+                u["role"] = updates["role"].strip() or "User"
+            if "is_active" in updates and updates["is_active"] is not None:
+                u["is_active"] = bool(updates["is_active"])
+            if updates.get("password"):
+                u["password"] = updates["password"].strip()
+            save_users(users)
+            return u
+    raise ValueError(f"User {user_id} not found.")
+
+def delete_user(user_id: str) -> bool:
+    if user_id == "u-admin":
+        raise ValueError("Default Admin user cannot be deleted.")
+    users = get_users()
+    filtered = [u for u in users if u["id"] != user_id]
+    if len(filtered) == len(users):
+        return False
+    save_users(filtered)
+    return True
+
+def authenticate_user(username: str, password: str) -> dict | None:
+    ident = (username or "").strip().lower()
+    if ident == "admin" and password == "PPL123":
+        return {"id": "u-admin", "username": "Admin", "role": "Administrator", "full_name": "Administrator"}
+    for u in get_users():
+        if not u.get("is_active", True):
+            continue
+        uname_l = (u.get("username") or "").strip().lower()
+        email_l = (u.get("email") or "").strip().lower()
+        if (uname_l == ident or (email_l and email_l == ident)) and u.get("password") == password:
+            return {
+                "id": u["id"],
+                "username": u["username"],
+                "email": u.get("email", ""),
+                "role": u.get("role", "User"),
+                "full_name": u.get("full_name", u["username"]),
+            }
+    return None

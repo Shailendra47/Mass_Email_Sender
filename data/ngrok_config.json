@@ -1,6 +1,6 @@
 {
   "authtoken": "",
   "auto_start": false,
-  "custom_domain": "test.ngrok.app",
-  "port": 8000
+  "custom_domain": "",
+  "port": 8080
 }
