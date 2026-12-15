@@ -1,0 +1,15 @@
+# Environment & secrets
+.env
+.env.*
+
+# Local runtime & temporary data
+data/
+__pycache__/
+*.py[cod]
+*$py.class
+*.log
+.venv/
+venv/
+ngrok_config.json
+.DS_Store
+Thumbs.db

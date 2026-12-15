@@ -6,9 +6,9 @@ from pathlib import Path
 
 from data_manager import (
     get_scheduled_jobs, update_scheduled_job, create_session,
-    mark_group_sent, now_text
+    mark_group_sent, now_text, get_senders, is_email_unsubscribed,
 )
-from email_engine import start_sending_background
+from email_engine import start_sending_background, fetch_inbox_replies
 
 _scheduler_thread = None
 _stop_event = threading.Event()
@@ -84,13 +84,41 @@ def _scheduler_loop():
                         update_scheduled_job(job_id, {"status": "in_progress"})
 
                         session_id = f"SES-{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}"
-                        recipients = job.get("recipients", [])
+                        recipients = list(job.get("recipients", []))
+                        if job.get("stop_on_reply"):
+                            replied_set = set()
+                            try:
+                                target_sids = set(job.get("sender_ids") or [])
+                                for s in get_senders():
+                                    if target_sids and s.get("id") not in target_sids:
+                                        continue
+                                    pwd = (job.get("sender_passwords") or {}).get(s.get("id")) or s.get("password") or ""
+                                    if s.get("imap_server") and pwd:
+                                        for rep in fetch_inbox_replies(s, pwd, limit=100):
+                                            em = (rep.get("from_email") or "").strip().lower()
+                                            if em:
+                                                replied_set.add(em)
+                            except Exception:
+                                pass
+                            recipients = [
+                                r for r in recipients
+                                if (r.get("email") or "").strip().lower() not in replied_set
+                                and not is_email_unsubscribed(r.get("email") or "")
+                            ]
+                            if not recipients:
+                                update_scheduled_job(job_id, {
+                                    "status": "completed",
+                                    "executed_at": now_text(),
+                                    "details": "Skipped: all recipients already replied or unsubscribed.",
+                                })
+                                continue
 
                         # Create Dashboard Session
                         create_session({
                             "id": session_id,
                             "name": job.get("session_name") or f"Scheduled Send ({job.get('group_name', 'Group')})",
                             "type": job.get("type", "direct"),
+                            "created_by": job.get("created_by", "Admin"),
                             "sender_email": job.get("sender_ids", ["default"])[0] if job.get("sender_ids") else "default",
                             "subject": job.get("subject", ""),
                             "group_id": job.get("group_id"),
@@ -118,7 +146,11 @@ def _scheduler_loop():
                             dry_run=job.get("dry_run", False),
                             pause_seconds=job.get("pause_seconds", 2.0),
                             sender_passwords=job.get("sender_passwords", {}),
-                            sender_batch_limits=job.get("sender_batch_limits", {})
+                            sender_batch_limits=job.get("sender_batch_limits", {}),
+                            attachments=job.get("attachments", []),
+                            tracking_base_url=job.get("tracking_base_url", ""),
+                            track_opens=bool(job.get("track_opens", False)),
+                            track_clicks=bool(job.get("track_clicks", False)),
                         )
 
                         update_scheduled_job(job_id, {

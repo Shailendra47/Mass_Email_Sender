@@ -1,15 +1,27 @@
+import base64
+import email as email_pkg
+import hashlib
+import hmac
 import imaplib
+import mimetypes
+import os
+import random
 import re
 import smtplib
 import ssl
+import tempfile
 import time
+import urllib.parse
+from email.header import decode_header
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
+from pathlib import Path
 import threading
 
 from data_manager import (
     get_senders, increment_daily_count, load_daily_counts,
-    append_log_csv, update_session, is_email_bounced, add_bounced_email
+    append_log_csv, get_session, update_session, is_email_bounced, add_bounced_email,
+    is_email_unsubscribed,
 )
 
 NETWORK_TIMEOUT_SECONDS = 30
@@ -31,44 +43,155 @@ def _is_bounce_error(details_msg: str) -> bool:
     low = (details_msg or "").lower()
     return any(kw in low for kw in _BOUNCE_KEYWORDS)
 
+_MERGE_TAG_RE = re.compile(r"\{\{?\s*([a-zA-Z0-9_]+)\s*\}?\}")
+_MERGE_ALIASES = {
+    "first_name": ("first_name", "firstname", "fname", "name"),
+    "firstname": ("first_name", "firstname", "fname", "name"),
+    "fname": ("first_name", "firstname", "fname", "name"),
+    "name": ("first_name", "name", "firstname"),
+    "last_name": ("last_name", "lastname", "lname", "surname"),
+    "lastname": ("last_name", "lastname", "lname", "surname"),
+    "lname": ("last_name", "lastname", "lname", "surname"),
+    "company_name": ("company_name", "companyname", "company", "organization", "org"),
+    "companyname": ("company_name", "companyname", "company", "organization", "org"),
+    "company": ("company_name", "company", "companyname", "organization", "org"),
+    "job_title": ("job_title", "jobtitle", "title", "role", "position"),
+    "jobtitle": ("job_title", "jobtitle", "title", "role", "position"),
+    "title": ("job_title", "title", "role"),
+    "website": ("website", "site", "web", "domain", "url"),
+    "email": ("email", "email_address", "mail"),
+    "email_address": ("email", "email_address", "mail"),
+}
+
+
 def personalize_text(template: str, contact: dict) -> str:
-    """Safely replace {placeholder} with contact dictionary values."""
+    """Safely replace {field} or {{field}} merge tags with contact dictionary values."""
     if not template:
         return ""
-    class SafeDict(dict):
-        def __missing__(self, key):
-            return ""
-    return template.format_map(SafeDict(contact))
+    lower_map = {str(k).strip().lower(): ("" if v is None else str(v)) for k, v in (contact or {}).items()}
 
-def make_email_message(sender_dict: dict, recipient: str, subject_tpl: str, body_tpl: str, signature: str, contact: dict) -> EmailMessage:
+    def _replace(match):
+        key = match.group(1).strip().lower()
+        if key in lower_map and lower_map[key] != "":
+            return lower_map[key]
+        for alias in _MERGE_ALIASES.get(key, ()):
+            if alias in lower_map and lower_map[alias] != "":
+                return lower_map[alias]
+        return ""
+
+    return _MERGE_TAG_RE.sub(_replace, template)
+
+_UNSUB_SECRET = os.environ.get("UNSUB_SECRET", "profilent-unsub-secret-key").encode("utf-8")
+
+
+def _sign_unsub_email(email_addr: str) -> str:
+    clean = (email_addr or "").strip().lower().encode("utf-8")
+    return hmac.new(_UNSUB_SECRET, clean, hashlib.sha256).hexdigest()[:24]
+
+
+def build_unsubscribe_url(email_addr: str, base_url: str = "", campaign_id: str = "") -> str:
+    clean = (email_addr or "").strip().lower()
+    if not clean:
+        return ""
+    e_b64 = base64.urlsafe_b64encode(clean.encode("utf-8")).decode("ascii").rstrip("=")
+    sig = _sign_unsub_email(clean)
+    qs = urllib.parse.urlencode({"e": e_b64, "sig": sig, "cid": campaign_id or ""})
+    prefix = (base_url or "").rstrip("/")
+    return f"{prefix}/unsubscribe?{qs}" if prefix else f"/unsubscribe?{qs}"
+
+
+def verify_unsubscribe_token(e_b64: str, sig: str) -> str | None:
+    if not e_b64 or not sig:
+        return None
+    try:
+        pad = "=" * (-len(e_b64) % 4)
+        email_addr = base64.urlsafe_b64decode((e_b64 + pad).encode("ascii")).decode("utf-8").strip().lower()
+        expected = _sign_unsub_email(email_addr)
+        if hmac.compare_digest(expected, sig.strip()):
+            return email_addr
+    except Exception:
+        pass
+    return None
+
+
+def make_email_message(
+    sender_dict: dict,
+    recipient: str,
+    subject_tpl: str,
+    body_tpl: str,
+    signature: str,
+    contact: dict,
+    attachments: list[dict] | None = None,
+    tracking_id: str | None = None,
+    tracking_base_url: str = "",
+    track_opens: bool = False,
+    track_clicks: bool = False,
+) -> EmailMessage:
     msg = EmailMessage()
     msg["From"] = f"{sender_dict.get('display_name', '')} <{sender_dict['email']}>" if sender_dict.get('display_name') else sender_dict["email"]
     msg["To"] = recipient
     msg["Date"] = formatdate(localtime=True)
     msg["Message-ID"] = make_msgid()
 
+    merged_contact = dict(contact or {})
+    if not merged_contact.get("unsubscribe_link"):
+        merged_contact["unsubscribe_link"] = build_unsubscribe_url(recipient, tracking_base_url)
+
     # Personalize Subject
-    subject = personalize_text(subject_tpl, contact)
+    subject = personalize_text(subject_tpl, merged_contact)
     msg["Subject"] = subject
 
     # Personalize Body
-    body = personalize_text(body_tpl, contact)
+    body = personalize_text(body_tpl, merged_contact)
     if signature:
         full_text = f"{body.rstrip()}\n\n{signature}\n"
     else:
         full_text = body
 
-    # Plaintext fallback + HTML content if body contains HTML tags
-    if re.search(r"<(p|div|br|b|strong|i|em|u|s|strike|ul|ol|li|a|span|font)\b", full_text, re.I):
-        # Generate plain text by converting block/br tags to newlines before stripping HTML
+    is_html = bool(re.search(r"<(p|div|br|b|strong|i|em|u|s|strike|ul|ol|li|a|span|font)\b", full_text, re.I))
+    # Plaintext fallback + HTML content if body contains HTML tags or tracking is enabled
+    if is_html or ((track_opens or track_clicks) and tracking_id and tracking_base_url):
         plain_text = re.sub(r"<br\s*/?>|</p>|</div>|</li>", "\n", full_text, flags=re.I)
         plain_text = _HTML_TAG_RE.sub('', plain_text).strip()
         msg.set_content(plain_text)
         sig_html = f"<br><br>{signature.replace(chr(10), '<br>')}" if signature else ""
-        html_body = f"{body.rstrip()}{sig_html}"
+        body_html_part = body.rstrip() if is_html else body.rstrip().replace("\n", "<br>")
+        html_body = f"{body_html_part}{sig_html}"
+        if track_clicks and tracking_id and tracking_base_url:
+            base_clean = tracking_base_url.rstrip("/")
+            def _wrap_href(m):
+                raw_url = m.group(2)
+                if not raw_url.lower().startswith(("http://", "https://")) or "/unsubscribe" in raw_url:
+                    return m.group(0)
+                wrapped = f"{base_clean}/api/track/click/{tracking_id}?url={urllib.parse.quote(raw_url, safe='')}"
+                return f'{m.group(1)}href="{wrapped}"'
+            html_body = re.sub(r'(<a\b[^>]*?\s)href=["\']([^"\']+)["\']', _wrap_href, html_body, flags=re.I)
+        if track_opens and tracking_id and tracking_base_url:
+            base_clean = tracking_base_url.rstrip("/")
+            html_body += f'<img src="{base_clean}/api/track/open/{tracking_id}.png" width="1" height="1" alt="" style="display:none;" />'
         msg.add_alternative(html_body, subtype="html")
     else:
         msg.set_content(full_text)
+
+    if attachments:
+        att_dir = Path(tempfile.gettempdir()) / "massmailsender_attachments"
+        for att in attachments:
+            stored_name = att.get("stored_name") or ""
+            orig_name = att.get("filename") or stored_name
+            if not stored_name:
+                continue
+            file_path = att_dir / stored_name
+            if not file_path.exists() or not file_path.is_file():
+                continue
+            ctype, encoding = mimetypes.guess_type(orig_name)
+            if ctype is None or encoding is not None:
+                ctype = att.get("content_type") or "application/octet-stream"
+            maintype, subtype = ctype.split("/", 1) if "/" in ctype else ("application", "octet-stream")
+            try:
+                file_bytes = file_path.read_bytes()
+                msg.add_attachment(file_bytes, maintype=maintype, subtype=subtype, filename=orig_name)
+            except Exception:
+                pass
 
     return msg
 
@@ -149,13 +272,38 @@ def test_smtp_connection(sender: dict, password: str) -> tuple[bool, str]:
     except Exception as e:
         return False, f"Connection failed: {type(e).__name__}: {str(e)}"
 
-def send_one(sender: dict, recipient: str, password: str, contact: dict, subject_tpl: str, body_tpl: str, signature: str) -> tuple[str, str, EmailMessage | None]:
+def send_one(
+    sender: dict,
+    recipient: str,
+    password: str,
+    contact: dict,
+    subject_tpl: str,
+    body_tpl: str,
+    signature: str,
+    attachments: list[dict] | None = None,
+    tracking_id: str | None = None,
+    tracking_base_url: str = "",
+    track_opens: bool = False,
+    track_clicks: bool = False,
+) -> tuple[str, str, EmailMessage | None]:
     """
     Send an email to a single recipient.
     Returns: (STATUS, DETAILS, MESSAGE)
     STATUS in ["SENT", "FAILED", "UNKNOWN"]
     """
-    message = make_email_message(sender, recipient, subject_tpl, body_tpl, signature, contact)
+    message = make_email_message(
+        sender,
+        recipient,
+        subject_tpl,
+        body_tpl,
+        signature,
+        contact,
+        attachments=attachments,
+        tracking_id=tracking_id,
+        tracking_base_url=tracking_base_url,
+        track_opens=track_opens,
+        track_clicks=track_clicks,
+    )
     port = int(sender.get("smtp_port", 465))
     server = sender.get("smtp_server", "smtp.hostinger.com")
     context = _SSL_CONTEXT
@@ -208,7 +356,11 @@ def run_sending_job(
     dry_run: bool = False,
     pause_seconds: float = 3.0,
     sender_passwords: dict = None,
-    sender_batch_limits: dict = None
+    sender_batch_limits: dict = None,
+    attachments: list[dict] | None = None,
+    tracking_base_url: str = "",
+    track_opens: bool = False,
+    track_clicks: bool = False,
 ):
     """
     Background worker thread function that processes a batch sending session.
@@ -254,9 +406,9 @@ def run_sending_job(
             ACTIVE_TASKS[session_id]["current_recipient"] = recipient_email
             ACTIVE_TASKS[session_id]["processed"] = idx + 1
 
-            # Skip any previously bounced email so it is never sent again
-            if is_email_bounced(recipient_email):
-                bounce_msg = "Skipped: previously bounced email (suppressed)."
+            # Skip any previously bounced or unsubscribed email so it is never sent again
+            if is_email_bounced(recipient_email) or is_email_unsubscribed(recipient_email):
+                bounce_msg = "Skipped: recipient unsubscribed (suppressed)." if is_email_unsubscribed(recipient_email) else "Skipped: previously bounced email (suppressed)."
                 failed_count += 1
                 ACTIVE_TASKS[session_id]["failed"] = failed_count
                 log_entry = {
@@ -282,7 +434,7 @@ def run_sending_job(
                 cand_email = cand["email"].lower()
                 batch_cap = sender_batch_limits.get(cand_id)
                 under_batch = batch_cap is None or session_sent_by_sender.get(cand_id, 0) < int(batch_cap)
-                under_daily = dry_run or counts.get(cand_email, 0) < cand.get("max_emails", 200)
+                under_daily = dry_run or counts.get(cand_email, 0) < cand.get("effective_max_emails", cand.get("max_emails", 200))
                 if under_batch and under_daily:
                     sender = cand
                     break
@@ -337,7 +489,12 @@ def run_sending_job(
                             contact=contact,
                             subject_tpl=subject_tpl,
                             body_tpl=body_tpl,
-                            signature=effective_sig
+                            signature=effective_sig,
+                            attachments=attachments,
+                            tracking_id=f"{session_id}__{idx}__{base64.urlsafe_b64encode(recipient_email.encode('utf-8')).decode('ascii').rstrip('=')}",
+                            tracking_base_url=tracking_base_url,
+                            track_opens=track_opens,
+                            track_clicks=track_clicks,
                         )
 
                         if res_status == "SENT":
@@ -372,7 +529,8 @@ def run_sending_job(
                         ACTIVE_TASKS[session_id]["failed"] = failed_count
 
                     if status == "failed" and _is_bounce_error(details):
-                        add_bounced_email(recipient_email, details)
+                        ses_owner = (get_session(session_id) or {}).get("created_by", "Admin")
+                        add_bounced_email(recipient_email, details, created_by=ses_owner)
 
             # Log to sent_log.csv
             append_log_csv(
@@ -393,11 +551,25 @@ def run_sending_job(
             }
             results.append(log_entry)
             ACTIVE_TASKS[session_id]["logs"].append(log_entry)
+            if (idx + 1) % 5 == 0:
+                try:
+                    update_session(session_id, {
+                        "sent_count": sent_count,
+                        "failed_count": failed_count,
+                        "details": results,
+                    })
+                except Exception:
+                    pass
 
-            # Throttle gap between emails
+            # Throttle gap between emails (honor sender jittered min/max delay if configured)
             if idx < total - 1 and not dry_run:
                 ACTIVE_TASKS[session_id]["is_waiting"] = True
-                remaining_pause = float(pause_seconds)
+                s_min = float(sender.get("min_delay_sec") or 0)
+                s_max = float(sender.get("max_delay_sec") or 0)
+                if s_max > 0 and s_max >= s_min:
+                    remaining_pause = round(random.uniform(s_min, s_max), 1)
+                else:
+                    remaining_pause = float(pause_seconds)
                 ACTIVE_TASKS[session_id]["wait_seconds_remaining"] = remaining_pause
                 while remaining_pause > 0:
                     step = min(1.0, remaining_pause)
@@ -446,7 +618,11 @@ def start_sending_background(
     dry_run: bool = False,
     pause_seconds: float = 3.0,
     sender_passwords: dict = None,
-    sender_batch_limits: dict = None
+    sender_batch_limits: dict = None,
+    attachments: list[dict] | None = None,
+    tracking_base_url: str = "",
+    track_opens: bool = False,
+    track_clicks: bool = False,
 ):
     thread = threading.Thread(
         target=run_sending_job,
@@ -460,9 +636,223 @@ def start_sending_background(
             dry_run,
             pause_seconds,
             sender_passwords,
-            sender_batch_limits
+            sender_batch_limits,
+            attachments,
+            tracking_base_url,
+            track_opens,
+            track_clicks,
         ),
         daemon=True
     )
     thread.start()
     return thread
+
+
+def _decode_mime_header_value(raw_val: str | None) -> str:
+    if not raw_val:
+        return ""
+    parts = []
+    for chunk, charset in decode_header(raw_val):
+        if isinstance(chunk, bytes):
+            try:
+                parts.append(chunk.decode(charset or "utf-8", errors="replace"))
+            except Exception:
+                parts.append(chunk.decode("utf-8", errors="replace"))
+        else:
+            parts.append(str(chunk))
+    return "".join(parts).strip()
+
+
+def _extract_email_preview(msg_obj) -> str:
+    try:
+        if msg_obj.is_multipart():
+            for part in msg_obj.walk():
+                ctype = part.get_content_type()
+                disp = str(part.get("Content-Disposition") or "")
+                if ctype == "text/plain" and "attachment" not in disp.lower():
+                    payload = part.get_payload(decode=True)
+                    if payload:
+                        charset = part.get_content_charset() or "utf-8"
+                        return payload.decode(charset, errors="replace").strip()[:400]
+            for part in msg_obj.walk():
+                ctype = part.get_content_type()
+                disp = str(part.get("Content-Disposition") or "")
+                if ctype == "text/html" and "attachment" not in disp.lower():
+                    payload = part.get_payload(decode=True)
+                    if payload:
+                        charset = part.get_content_charset() or "utf-8"
+                        html_text = payload.decode(charset, errors="replace")
+                        return re.sub(r"<[^>]+>", " ", html_text).strip()[:400]
+        else:
+            payload = msg_obj.get_payload(decode=True)
+            if payload:
+                charset = msg_obj.get_content_charset() or "utf-8"
+                text = payload.decode(charset, errors="replace")
+                if msg_obj.get_content_type() == "text/html":
+                    text = re.sub(r"<[^>]+>", " ", text)
+                return text.strip()[:400]
+    except Exception:
+        pass
+    return ""
+
+
+_REPLIES_CACHE: dict[tuple, tuple[float, dict]] = {}
+_REPLIES_TTL_SECONDS = 20.0
+
+
+def fetch_inbox_replies(limit_per_sender: int = 15, sender_id: str | None = None, email_filter: str | None = None, force_refresh: bool = False) -> dict:
+    """
+    Fetch recent inbox messages (replies & incoming emails) via IMAP for configured senders.
+    Optionally filter by sender_id and/or a particular email_filter address.
+    Uses a short in-memory cache unless force_refresh=True.
+    Returns {"replies": [...], "errors": [...]}.
+    """
+    clean_filter = (email_filter or "").strip().lower()
+    cache_key = (limit_per_sender, sender_id or "", clean_filter)
+    now = time.time()
+    if not force_refresh and cache_key in _REPLIES_CACHE:
+        ts, cached = _REPLIES_CACHE[cache_key]
+        if (now - ts) < _REPLIES_TTL_SECONDS:
+            return cached
+
+    senders = get_senders()
+    if sender_id:
+        senders = [s for s in senders if s.get("id") == sender_id]
+
+    replies = []
+    errors = []
+
+    for sender in senders:
+        imap_host = (sender.get("imap_server") or "").strip()
+        imap_port = int(sender.get("imap_port") or 993)
+        username = (sender.get("email") or "").strip()
+        password = sender.get("password") or ""
+
+        if not imap_host or not username or not password:
+            continue
+
+        imap = None
+        try:
+            imap = imaplib.IMAP4_SSL(imap_host, imap_port, timeout=6)
+            imap.login(username, password)
+            imap.select("INBOX", readonly=True)
+            if clean_filter:
+                safe_q = clean_filter.replace('"', "")
+                status, data = imap.search(None, "FROM", f'"{safe_q}"')
+                if status != "OK" or not data or not data[0]:
+                    status, data = imap.search(None, "ALL")
+            else:
+                status, data = imap.search(None, "ALL")
+            if status != "OK" or not data or not data[0]:
+                continue
+
+            msg_ids = data[0].split()
+            recent_ids = list(reversed(msg_ids[-limit_per_sender:]))
+            for mid in recent_ids:
+                f_status, msg_data = imap.fetch(mid, "(RFC822)")
+                if f_status != "OK" or not msg_data:
+                    continue
+                raw_bytes = None
+                for item in msg_data:
+                    if isinstance(item, tuple) and len(item) >= 2:
+                        raw_bytes = item[1]
+                        break
+                if not raw_bytes:
+                    continue
+                parsed = email_pkg.message_from_bytes(raw_bytes)
+                subject = _decode_mime_header_value(parsed.get("Subject")) or "(No subject)"
+                from_addr = _decode_mime_header_value(parsed.get("From"))
+                _, from_email = email_pkg.utils.parseaddr(from_addr)
+                if clean_filter and clean_filter not in from_addr.lower() and clean_filter not in (from_email or "").lower():
+                    continue
+                date_str = _decode_mime_header_value(parsed.get("Date"))
+                in_reply_to = _decode_mime_header_value(parsed.get("In-Reply-To"))
+                message_id = _decode_mime_header_value(parsed.get("Message-ID"))
+                snippet = _extract_email_preview(parsed)
+                is_reply = bool(in_reply_to) or subject.lower().startswith("re:")
+                replies.append({
+                    "sender_id": sender.get("id"),
+                    "sender_email": username,
+                    "sender_name": sender.get("display_name") or sender.get("name") or username,
+                    "from": from_addr,
+                    "from_email": from_email or from_addr,
+                    "subject": subject,
+                    "date": date_str,
+                    "snippet": snippet,
+                    "is_reply": is_reply,
+                    "in_reply_to": in_reply_to,
+                    "message_id": message_id,
+                })
+        except Exception as e:
+            errors.append({"sender_email": username, "error": str(e)})
+        finally:
+            if imap is not None:
+                try:
+                    imap.logout()
+                except Exception:
+                    pass
+
+    result = {"replies": replies, "errors": errors}
+    _REPLIES_CACHE[cache_key] = (time.time(), result)
+    return result
+
+
+def send_reply_email(
+    sender_id: str,
+    to_email: str,
+    subject: str,
+    body: str,
+    in_reply_to: str = "",
+    password_override: str = "",
+) -> tuple[bool, str]:
+    """Send a direct reply to a particular recipient email using a configured sender."""
+    senders = get_senders()
+    sender = next((s for s in senders if s.get("id") == sender_id or (s.get("email") or "").lower() == (sender_id or "").lower()), None)
+    if not sender:
+        return False, "Selected sender account not found."
+
+    password = (password_override or "").strip() or (sender.get("password") or "")
+    if not password:
+        return False, f"No SMTP password configured for {sender.get('email')}."
+
+    target_email = (to_email or "").strip()
+    if not target_email or "@" not in target_email:
+        return False, "Valid recipient email address is required."
+
+    sig = (sender.get("signature") or "").strip()
+    msg = make_email_message(
+        sender_dict=sender,
+        recipient=target_email,
+        subject_tpl=subject or "Re: Follow-up",
+        body_tpl=body or "",
+        signature=sig,
+        contact={"email": target_email},
+    )
+    if in_reply_to:
+        msg["In-Reply-To"] = in_reply_to
+        msg["References"] = in_reply_to
+
+    port = int(sender.get("smtp_port") or 465)
+    server = sender.get("smtp_server", "smtp.hostinger.com")
+    context = _SSL_CONTEXT
+    smtp = None
+    try:
+        if port == 465:
+            smtp = smtplib.SMTP_SSL(server, port, context=context, timeout=NETWORK_TIMEOUT_SECONDS)
+        else:
+            smtp = smtplib.SMTP(server, port, timeout=NETWORK_TIMEOUT_SECONDS)
+            smtp.ehlo()
+            smtp.starttls(context=context)
+            smtp.ehlo()
+        smtp.login(sender["email"], password)
+        smtp.send_message(msg)
+        increment_daily_count(sender["email"])
+        return True, f"Reply sent to {target_email} from {sender['email']}."
+    except Exception as e:
+        return False, f"Failed to send reply: {type(e).__name__}: {str(e)}"
+    finally:
+        if smtp is not None:
+            try:
+                smtp.quit()
+            except Exception:
+                pass

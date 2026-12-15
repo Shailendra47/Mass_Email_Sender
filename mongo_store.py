@@ -26,8 +26,11 @@ _CLIENT = None
 _DB = None
 _LAST_ERROR: str | None = None
 _LAST_ATTEMPT_TS: float = 0.0
-_RETRY_COOLDOWN_SECONDS = 30.0
+_RETRY_COOLDOWN_SECONDS = 60.0
 _MIGRATED_COLLECTIONS: set[str] = set()
+_COLL_CACHE: dict[str, tuple[float, list[dict]]] = {}
+_SINGLETON_CACHE: dict[str, tuple[float, dict]] = {}
+_COLL_TTL_SECONDS = 15.0
 
 DB_NAME = "mass_mail_sender"
 
@@ -77,9 +80,9 @@ def get_db(force_retry: bool = False):
 
         try:
             kwargs: dict[str, Any] = {
-                "serverSelectionTimeoutMS": 3000,
-                "connectTimeoutMS": 3000,
-                "socketTimeoutMS": 8000,
+                "serverSelectionTimeoutMS": 5000,
+                "connectTimeoutMS": 5000,
+                "socketTimeoutMS": 10000,
             }
             if _TLS_CA:
                 kwargs["tlsCAFile"] = _TLS_CA
@@ -96,8 +99,8 @@ def get_db(force_retry: bool = False):
             return None
 
 
-def get_mongo_status() -> dict:
-    db = get_db(force_retry=True)
+def get_mongo_status(force_retry: bool = False) -> dict:
+    db = get_db(force_retry=force_retry)
     return {
         "connected": db is not None,
         "database": DB_NAME,
@@ -114,10 +117,16 @@ def _strip_id(doc: dict) -> dict:
 
 def load_collection_list(name: str, key_field: str = "id", local_fallback: list[dict] | None = None, sort_desc: str | None = None) -> list[dict] | None:
     """
-    Load all documents from a MongoDB Atlas collection.
+    Load all documents from a MongoDB Atlas collection (with short TTL cache).
     If the collection is empty and local_fallback has items, seed Atlas once.
     Returns None if MongoDB Atlas is unreachable so caller can use local JSON.
     """
+    now = time.time()
+    with _MONGO_LOCK:
+        cached = _COLL_CACHE.get(name)
+        if cached and (now - cached[0]) < _COLL_TTL_SECONDS:
+            return [dict(d) for d in cached[1]]
+
     db = get_db()
     if db is None:
         return None
@@ -132,6 +141,8 @@ def load_collection_list(name: str, key_field: str = "id", local_fallback: list[
             sync_collection_list(name, local_fallback, key_field=key_field)
             return list(local_fallback)
         _MIGRATED_COLLECTIONS.add(name)
+        with _MONGO_LOCK:
+            _COLL_CACHE[name] = (time.time(), [dict(d) for d in docs])
         return docs
     except Exception as e:
         print(f"[MONGO] Read error ({name}): {e}")
@@ -140,6 +151,8 @@ def load_collection_list(name: str, key_field: str = "id", local_fallback: list[
 
 def sync_collection_list(name: str, items: list[dict], key_field: str = "id") -> bool:
     """Replace/sync a list of dicts into a MongoDB Atlas collection."""
+    with _MONGO_LOCK:
+        _COLL_CACHE.pop(name, None)
     db = get_db()
     if db is None:
         return False
@@ -163,6 +176,12 @@ def sync_collection_list(name: str, items: list[dict], key_field: str = "id") ->
 
 
 def load_singleton(name: str, doc_id: str, local_fallback: dict | None = None) -> dict | None:
+    cache_key = f"{name}:{doc_id}"
+    now = time.time()
+    cached = _SINGLETON_CACHE.get(cache_key)
+    if cached and (now - cached[0]) < _COLL_TTL_SECONDS:
+        return dict(cached[1])
+
     db = get_db()
     if db is None:
         return None
@@ -170,7 +189,9 @@ def load_singleton(name: str, doc_id: str, local_fallback: dict | None = None) -
         coll = db[name]
         doc = coll.find_one({"_id": doc_id})
         if doc:
-            return _strip_id(doc)
+            cleaned = _strip_id(doc)
+            _SINGLETON_CACHE[cache_key] = (now, cleaned)
+            return dict(cleaned)
         if local_fallback:
             save_singleton(name, doc_id, local_fallback)
             return dict(local_fallback)
@@ -181,6 +202,7 @@ def load_singleton(name: str, doc_id: str, local_fallback: dict | None = None) -
 
 
 def save_singleton(name: str, doc_id: str, data: dict) -> bool:
+    cache_key = f"{name}:{doc_id}"
     db = get_db()
     if db is None:
         return False
@@ -189,6 +211,7 @@ def save_singleton(name: str, doc_id: str, data: dict) -> bool:
         clean = _strip_id(data)
         clean["_id"] = doc_id
         coll.replace_one({"_id": doc_id}, clean, upsert=True)
+        _SINGLETON_CACHE[cache_key] = (time.time(), _strip_id(clean))
         return True
     except Exception as e:
         print(f"[MONGO] Singleton write error ({name}/{doc_id}): {e}")

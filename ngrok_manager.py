@@ -1,6 +1,7 @@
 import os
 import sys
 import json
+import tempfile
 from pathlib import Path
 
 # Ensure pyngrok script directory is in PATH on Windows
@@ -11,8 +12,8 @@ if os.path.exists(scripts_dir) and scripts_dir not in os.environ.get("PATH", "")
 from pyngrok import ngrok, conf, exception
 
 BASE_DIR = Path(__file__).resolve().parent
-DATA_DIR = BASE_DIR / "data"
-DATA_DIR.mkdir(exist_ok=True)
+DATA_DIR = Path(tempfile.gettempdir()) / "massmailsender_ngrok"
+DATA_DIR.mkdir(parents=True, exist_ok=True)
 CONFIG_FILE = DATA_DIR / "ngrok_config.json"
 
 _current_tunnel = None
@@ -29,7 +30,7 @@ def get_config() -> dict:
         "authtoken": "",
         "auto_start": False,
         "custom_domain": "",
-        "port": 8080
+        "port": 5000
     }
 
 def save_config(config: dict):
@@ -58,7 +59,7 @@ def get_status() -> dict:
             return {
                 "is_active": True,
                 "public_url": _current_tunnel.public_url,
-                "port": cfg.get("port", 8080),
+                "port": cfg.get("port", 5000),
                 "authtoken_set": bool(cfg.get("authtoken")),
                 "auto_start": cfg.get("auto_start", False),
                 "custom_domain": cfg.get("custom_domain", ""),
@@ -77,7 +78,7 @@ def get_status() -> dict:
         "error": _tunnel_error
     }
 
-def start_tunnel(port: int = 8080, authtoken: str = None, domain: str = None) -> dict:
+def start_tunnel(port: int = 5000, authtoken: str = None, domain: str = None) -> dict:
     global _current_tunnel, _tunnel_error
     cfg = get_config()
     token = authtoken or cfg.get("authtoken")
@@ -140,7 +141,7 @@ def stop_tunnel() -> dict:
         _tunnel_error = str(e)
         return {"success": False, "error": str(e)}
 
-def auto_start_if_configured(port: int = 8080):
+def auto_start_if_configured(port: int = 5000):
     cfg = get_config()
     if cfg.get("auto_start", False):
         print(f"[NGROK] Auto-start is enabled. Launching tunnel on port {port}...")

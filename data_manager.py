@@ -1,4 +1,7 @@
+import base64
 import csv
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -13,6 +16,63 @@ _DATA_LOCK = threading.RLock()
 _JSON_CACHE: dict[Path, tuple[int, object]] = {}
 _DAILY_COUNTS_CACHE: tuple[str, dict[str, int]] | None = None
 _CONTACTS_CACHE: tuple[int, list[dict]] | None = None
+
+
+def _get_encryption_key() -> bytes:
+    raw = (
+        os.environ.get("SENDER_ENCRYPTION_KEY")
+        or os.environ.get("UNSUB_SECRET")
+        or os.environ.get("ADMIN_PASSWORD")
+        or "profilent-default-secret-key"
+    ).strip()
+    return hashlib.sha256(raw.encode("utf-8")).digest()
+
+
+def encrypt_secret(plain: str) -> str:
+    """Encrypt a sensitive string (e.g. SMTP password) at rest using authenticated stream cipher."""
+    text = (plain or "").strip()
+    if not text or text.startswith("enc2::"):
+        return text
+    key = _get_encryption_key()
+    nonce = os.urandom(16)
+    pt = text.encode("utf-8")
+    stream = bytearray()
+    counter = 0
+    while len(stream) < len(pt):
+        block = hmac.new(key, nonce + counter.to_bytes(4, "big"), hashlib.sha256).digest()
+        stream.extend(block)
+        counter += 1
+    ct = bytes(a ^ b for a, b in zip(pt, stream[: len(pt)]))
+    tag = hmac.new(key, nonce + ct, hashlib.sha256).digest()[:16]
+    payload = base64.urlsafe_b64encode(nonce + tag + ct).decode("ascii").rstrip("=")
+    return f"enc2::{payload}"
+
+
+def decrypt_secret(val: str) -> str:
+    """Decrypt an enc2:: secret string; returns plaintext inputs unchanged for backward compatibility."""
+    text = (val or "").strip()
+    if not text.startswith("enc2::"):
+        return text
+    try:
+        b64 = text[6:]
+        pad = "=" * (-len(b64) % 4)
+        raw = base64.urlsafe_b64decode((b64 + pad).encode("ascii"))
+        if len(raw) < 32:
+            return ""
+        nonce, tag, ct = raw[:16], raw[16:32], raw[32:]
+        key = _get_encryption_key()
+        expected = hmac.new(key, nonce + ct, hashlib.sha256).digest()[:16]
+        if not hmac.compare_digest(tag, expected):
+            return ""
+        stream = bytearray()
+        counter = 0
+        while len(stream) < len(ct):
+            block = hmac.new(key, nonce + counter.to_bytes(4, "big"), hashlib.sha256).digest()
+            stream.extend(block)
+            counter += 1
+        return bytes(a ^ b for a, b in zip(ct, stream[: len(ct)])).decode("utf-8")
+    except Exception:
+        return ""
 
 def _read_json_cached(path: Path, default):
     with _DATA_LOCK:
@@ -32,6 +92,7 @@ def _read_json_cached(path: Path, default):
 
 def _write_json_cached(path: Path, data):
     with _DATA_LOCK:
+        path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
         try:
@@ -42,7 +103,6 @@ def _write_json_cached(path: Path, data):
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
-DATA_DIR.mkdir(exist_ok=True)
 
 SENDERS_JSON = DATA_DIR / "senders.json"
 SESSIONS_JSON = DATA_DIR / "sessions.json"
@@ -114,9 +174,9 @@ def save_daily_counts(counts: dict[str, int]):
     today = today_text()
     with _DATA_LOCK:
         data = {"date": today, "counts": counts}
-        with open(COUNTS_FILE, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-        mongo_store.save_singleton("daily_counts", today, data)
+        if not mongo_store.save_singleton("daily_counts", today, data):
+            with open(COUNTS_FILE, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2)
         _DAILY_COUNTS_CACHE = (today, dict(counts))
 
 def increment_daily_count(sender_email: str):
@@ -195,35 +255,50 @@ def get_senders() -> list[dict]:
         mongo_store.sync_collection_list("senders", senders, key_field="id")
 
     counts = load_daily_counts()
+    today_dt = date.today()
     for s in senders:
+        if s.get("password"):
+            s["password"] = decrypt_secret(s["password"])
         email = s.get("email", "").lower()
         s["sent_today"] = counts.get(email, 0)
-        s["remaining_today"] = max(0, s.get("max_emails", 200) - s["sent_today"])
+        base_max = int(s.get("max_emails", 200) or 200)
+        if s.get("warmup_enabled"):
+            inc = max(1, int(s.get("warmup_daily_increment") or 10))
+            try:
+                created_dt = date.fromisoformat(str(s.get("created_at", ""))[:10])
+                days_active = max(0, (today_dt - created_dt).days)
+            except Exception:
+                days_active = 0
+            effective_max = min(base_max, inc * (days_active + 1))
+        else:
+            effective_max = base_max
+        s["effective_max_emails"] = effective_max
+        s["remaining_today"] = max(0, effective_max - s["sent_today"])
+        s.setdefault("min_delay_sec", 2)
+        s.setdefault("max_delay_sec", 5)
+        s.setdefault("warmup_enabled", False)
+        s.setdefault("warmup_daily_increment", 10)
     return senders
 
 def save_senders(senders: list[dict]):
-    _write_json_cached(SENDERS_JSON, senders)
-    mongo_store.sync_collection_list("senders", senders, key_field="id")
-
-    # Sync back to senders.csv
-    try:
-        with _DATA_LOCK:
-            with open(SENDERS_CSV, "w", newline="", encoding="utf-8") as f:
-                fieldnames = ["email", "smtp_server", "smtp_port", "imap_server", "imap_port", "sent_folder", "max_emails"]
-                writer = csv.DictWriter(f, fieldnames=fieldnames)
-                writer.writeheader()
-                for s in senders:
-                    writer.writerow({
-                        "email": s.get("email", ""),
-                        "smtp_server": s.get("smtp_server", "smtp.hostinger.com"),
-                        "smtp_port": s.get("smtp_port", 465),
-                        "imap_server": s.get("imap_server", "imap.hostinger.com"),
-                        "imap_port": s.get("imap_port", 993),
-                        "sent_folder": s.get("sent_folder", "INBOX.Sent"),
-                        "max_emails": s.get("max_emails", 200),
-                    })
-    except Exception as e:
-        print(f"Warning: Failed to sync senders.csv: {e}")
+    encrypted_senders = []
+    for s in senders:
+        copy_s = dict(s)
+        if copy_s.get("password"):
+            copy_s["password"] = encrypt_secret(copy_s["password"])
+        encrypted_senders.append(copy_s)
+    if not mongo_store.sync_collection_list("senders", encrypted_senders, key_field="id"):
+        _write_json_cached(SENDERS_JSON, encrypted_senders)
+        try:
+            with _DATA_LOCK:
+                with open(SENDERS_CSV, "w", newline="", encoding="utf-8") as f:
+                    fieldnames = ["email", "smtp_server", "smtp_port", "imap_server", "imap_port", "sent_folder", "max_emails"]
+                    writer = csv.DictWriter(f, fieldnames=fieldnames)
+                    writer.writeheader()
+                    for s in senders:
+                        writer.writerow({k: s.get(k, "") for k in fieldnames})
+        except Exception:
+            pass
 
 def add_sender(data: dict) -> dict:
     senders = get_senders()
@@ -245,6 +320,10 @@ def add_sender(data: dict) -> dict:
         "password": data.get("password", "").strip(),
         "signature": (data.get("signature") or "").strip(),
         "is_active": data.get("is_active", True),
+        "min_delay_sec": max(0, float(data.get("min_delay_sec") if data.get("min_delay_sec") is not None else 2)),
+        "max_delay_sec": max(0, float(data.get("max_delay_sec") if data.get("max_delay_sec") is not None else 5)),
+        "warmup_enabled": bool(data.get("warmup_enabled", False)),
+        "warmup_daily_increment": max(1, int(data.get("warmup_daily_increment") or 10)),
         "created_at": now_text()
     }
     senders.append(new_sender)
@@ -281,6 +360,14 @@ def update_sender(sender_id: str, data: dict) -> dict:
         target["password"] = data["password"].strip()
     if "signature" in data and data["signature"] is not None:
         target["signature"] = data["signature"].strip()
+    if "min_delay_sec" in data and data["min_delay_sec"] is not None:
+        target["min_delay_sec"] = max(0, float(data["min_delay_sec"]))
+    if "max_delay_sec" in data and data["max_delay_sec"] is not None:
+        target["max_delay_sec"] = max(0, float(data["max_delay_sec"]))
+    if "warmup_enabled" in data and data["warmup_enabled"] is not None:
+        target["warmup_enabled"] = bool(data["warmup_enabled"])
+    if "warmup_daily_increment" in data and data["warmup_daily_increment"] is not None:
+        target["warmup_daily_increment"] = max(1, int(data["warmup_daily_increment"]))
     if "is_active" in data:
         target["is_active"] = bool(data["is_active"])
 
@@ -316,8 +403,8 @@ def get_sessions() -> list[dict]:
     return local_sessions
 
 def save_sessions(sessions: list[dict]):
-    _write_json_cached(SESSIONS_JSON, sessions)
-    mongo_store.sync_collection_list("sessions", sessions, key_field="id")
+    if not mongo_store.sync_collection_list("sessions", sessions, key_field="id"):
+        _write_json_cached(SESSIONS_JSON, sessions)
 
 def create_session(session_data: dict) -> dict:
     sessions = get_sessions()
@@ -387,7 +474,8 @@ def append_log_csv(recipient: str, sender: str, status: str, details: str = ""):
         "logged_at": now_text(),
         "details": str(details).replace("\n", " ")[:500],
     }
-    mongo_store.append_sent_log(entry)
+    if mongo_store.append_sent_log(entry):
+        return
     with _DATA_LOCK:
         new_file = not SENT_LOG_CSV.exists()
         try:
@@ -455,8 +543,8 @@ def get_saved_draft() -> dict:
     }
 
 def save_draft(data: dict):
-    _write_json_cached(DRAFTS_JSON, data)
-    mongo_store.save_singleton("drafts", "default_draft", data)
+    if not mongo_store.save_singleton("drafts", "default_draft", data):
+        _write_json_cached(DRAFTS_JSON, data)
 
 # ==========================================
 # CONTACT GROUPS MANAGEMENT
@@ -489,8 +577,8 @@ def get_groups() -> list[dict]:
     return local_groups
 
 def save_groups(groups: list[dict]):
-    _write_json_cached(GROUPS_JSON, groups)
-    mongo_store.sync_collection_list("groups", groups, key_field="id")
+    if not mongo_store.sync_collection_list("groups", groups, key_field="id"):
+        _write_json_cached(GROUPS_JSON, groups)
 
 def get_group(group_id: str) -> dict | None:
     groups = get_groups()
@@ -499,7 +587,7 @@ def get_group(group_id: str) -> dict | None:
             return g
     return None
 
-def create_group(name: str, contacts: list[dict]) -> dict:
+def create_group(name: str, contacts: list[dict], created_by: str = "Admin") -> dict:
     groups = get_groups()
     # Normalize contact dictionary keys
     clean_contacts = []
@@ -529,6 +617,7 @@ def create_group(name: str, contacts: list[dict]) -> dict:
     new_group = {
         "id": f"grp-{uuid.uuid4().hex[:8]}",
         "name": (name or f"Group {len(groups)+1}").strip(),
+        "created_by": (created_by or "Admin").strip(),
         "contact_count": len(clean_contacts),
         "created_at": now_text(),
         "last_sent_at": None,
@@ -625,7 +714,7 @@ def is_email_bounced(email: str) -> bool:
         return False
     return clean in get_bounced_emails()
 
-def add_bounced_email(email: str, reason: str = ""):
+def add_bounced_email(email: str, reason: str = "", created_by: str = "Admin"):
     """Persistently record a bounced email and remove it from all saved groups."""
     clean = (email or "").strip().lower()
     if not clean or "@" not in clean:
@@ -636,6 +725,7 @@ def add_bounced_email(email: str, reason: str = ""):
             bounced[clean] = {
                 "email": clean,
                 "reason": str(reason)[:300],
+                "created_by": (created_by or "Admin").strip(),
                 "bounced_at": now_text()
             }
             _write_json_cached(BOUNCED_JSON, bounced)
@@ -683,7 +773,7 @@ def get_validated_emails() -> dict[str, dict]:
         return mongo_val
     return local_val
 
-def record_validated_emails(items: list[dict], source: str = "Email Validator"):
+def record_validated_emails(items: list[dict], source: str = "Email Validator", created_by: str = "Admin"):
     """Persistently record validated emails in DB & local store."""
     if not items:
         return
@@ -698,6 +788,7 @@ def record_validated_emails(items: list[dict], source: str = "Email Validator"):
                 "email": clean,
                 "mx_records": item.get("mx_records", [])[:3],
                 "source": source or "Email Validator",
+                "created_by": (created_by or "Admin").strip(),
                 "validated_at": now_text()
             }
             changed = True
@@ -705,7 +796,51 @@ def record_validated_emails(items: list[dict], source: str = "Email Validator"):
             _write_json_cached(VALIDATED_JSON, val)
             mongo_store.save_singleton("validated_emails", "validated_list", val)
 
-def delete_master_email(category: str, email: str | None = None) -> bool:
+
+def upsert_master_email(category: str, email: str, reason: str = "", source: str = "Manual Entry", owner: str = "Admin", original_email: str | None = None) -> dict:
+    """Create or update a single email record in 'validated' or 'invalid'."""
+    if category not in ("validated", "invalid"):
+        raise ValueError("Category must be 'validated' or 'invalid'.")
+    clean = (email or "").strip().lower()
+    if not clean or "@" not in clean:
+        raise ValueError("Valid email address is required.")
+    orig = (original_email or "").strip().lower()
+    with _DATA_LOCK:
+        if category == "validated":
+            data = get_validated_emails()
+            if orig and orig != clean:
+                data.pop(orig, None)
+            existing = data.get(clean, {})
+            entry = {
+                "email": clean,
+                "reason": (reason or existing.get("reason") or "Valid - manually verified").strip()[:300],
+                "mx_records": existing.get("mx_records", []),
+                "source": (source or existing.get("source") or "Manual Entry").strip()[:120],
+                "created_by": existing.get("created_by") or (owner or "Admin").strip(),
+                "validated_at": now_text(),
+            }
+            data[clean] = entry
+            _write_json_cached(VALIDATED_JSON, data)
+            mongo_store.save_singleton("validated_emails", "validated_list", data)
+            return entry
+        else:
+            data = get_invalid_emails()
+            if orig and orig != clean:
+                data.pop(orig, None)
+            existing = data.get(clean, {})
+            entry = {
+                "email": clean,
+                "reason": (reason or existing.get("reason") or "Invalid email").strip()[:300],
+                "source": (source or existing.get("source") or "Manual Entry").strip()[:120],
+                "created_by": existing.get("created_by") or (owner or "Admin").strip(),
+                "recorded_at": now_text(),
+            }
+            data[clean] = entry
+            _write_json_cached(INVALID_JSON, data)
+            mongo_store.save_singleton("invalid_emails", "invalid_list", data)
+            return entry
+
+def delete_master_email(category: str, email: str | None = None, owner: str | None = None) -> bool:
     """Delete a single email or clear all emails in 'invalid', 'bounced', or 'validated'."""
     config = {
         "invalid": (get_invalid_emails, INVALID_JSON, "invalid_emails", "invalid_list"),
@@ -715,28 +850,35 @@ def delete_master_email(category: str, email: str | None = None) -> bool:
     if category not in config:
         return False
     getter, json_path, col_name, doc_id = config[category]
+    owner_l = (owner or "").strip().lower()
     with _DATA_LOCK:
         data = getter()
         if email is None:
-            data = {}
+            if owner_l:
+                data = {k: v for k, v in data.items() if (v.get("created_by") or "admin").strip().lower() != owner_l}
+            else:
+                data = {}
         else:
             clean = email.strip().lower()
             if clean not in data:
+                return False
+            if owner_l and (data[clean].get("created_by") or "admin").strip().lower() != owner_l:
                 return False
             del data[clean]
         _write_json_cached(json_path, data)
         mongo_store.save_singleton(col_name, doc_id, data)
     return True
 
-def upsert_validated_group(base_name: str, contacts: list[dict]) -> dict | None:
+def upsert_validated_group(base_name: str, contacts: list[dict], created_by: str = "Admin") -> dict | None:
     """Create or update a separate Contact Group containing only validated emails."""
     if not contacts:
         return None
     target_name = f"Validated - {(base_name or 'Contacts').strip()}"
+    owner_l = (created_by or "Admin").strip().lower()
     with _DATA_LOCK:
         groups = get_groups()
         for g in groups:
-            if g.get("name", "").lower() == target_name.lower():
+            if g.get("name", "").lower() == target_name.lower() and (g.get("created_by") or "admin").strip().lower() == owner_l:
                 existing = {c.get("email", "").lower(): c for c in g.get("contacts", []) if c.get("email")}
                 for c in contacts:
                     em = (c.get("email") or "").strip().lower()
@@ -755,7 +897,7 @@ def upsert_validated_group(base_name: str, contacts: list[dict]) -> dict | None:
                 g["is_validated_group"] = True
                 save_groups(groups)
                 return g
-    grp = create_group(target_name, contacts)
+    grp = create_group(target_name, contacts, created_by=created_by)
     # Tag as validated group
     groups = get_groups()
     for g in groups:
@@ -776,8 +918,8 @@ def get_scheduled_jobs() -> list[dict]:
     return local_jobs
 
 def save_scheduled_jobs(jobs: list[dict]):
-    _write_json_cached(SCHEDULES_JSON, jobs)
-    mongo_store.sync_collection_list("scheduled_jobs", jobs, key_field="id")
+    if not mongo_store.sync_collection_list("scheduled_jobs", jobs, key_field="id"):
+        _write_json_cached(SCHEDULES_JSON, jobs)
 
 def create_scheduled_job(job_data: dict) -> dict:
     jobs = get_scheduled_jobs()
@@ -857,8 +999,57 @@ def get_users() -> list[dict]:
     return users
 
 def save_users(users: list[dict]):
-    _write_json_cached(USERS_JSON, users)
-    mongo_store.sync_collection_list("users", users, key_field="id")
+    if not mongo_store.sync_collection_list("users", users, key_field="id"):
+        _write_json_cached(USERS_JSON, users)
+
+def hash_password(password: str) -> str:
+    """Hash a password using PBKDF2-HMAC-SHA256 with a random 16-byte salt."""
+    pw = (password or "").strip()
+    salt = os.urandom(16).hex()
+    dk = hashlib.pbkdf2_hmac("sha256", pw.encode("utf-8"), bytes.fromhex(salt), 120000).hex()
+    return f"pbkdf2${salt}${dk}"
+
+
+def verify_password(plain: str, stored: str) -> bool:
+    """Verify a password against a PBKDF2 hash or legacy plaintext string."""
+    pw = (plain or "").strip()
+    st = (stored or "").strip()
+    if not st or not pw:
+        return False
+    if st.startswith("pbkdf2$"):
+        parts = st.split("$", 2)
+        if len(parts) != 3:
+            return False
+        _, salt, expected_hex = parts
+        try:
+            dk = hashlib.pbkdf2_hmac("sha256", pw.encode("utf-8"), bytes.fromhex(salt), 120000).hex()
+            return hmac.compare_digest(dk, expected_hex)
+        except Exception:
+            return False
+    return hmac.compare_digest(st, pw)
+
+
+def _get_admin_credentials() -> tuple[str, str]:
+    """Read admin credentials from environment or .env without hardcoding secrets in code."""
+    if not os.environ.get("ADMIN_PASSWORD"):
+        env_path = Path(__file__).resolve().parent / ".env"
+        if env_path.exists():
+            try:
+                for line in env_path.read_text(encoding="utf-8").splitlines():
+                    line = line.strip()
+                    if not line or line.startswith("#") or "=" not in line:
+                        continue
+                    k, v = line.split("=", 1)
+                    k, v = k.strip(), v.strip().strip('"').strip("'")
+                    if k and k not in os.environ:
+                        os.environ[k] = v
+            except Exception:
+                pass
+    return (
+        os.environ.get("ADMIN_USERNAME", "Admin").strip().lower(),
+        os.environ.get("ADMIN_PASSWORD", "").strip(),
+    )
+
 
 def add_user(data: dict) -> dict:
     users = get_users()
@@ -874,7 +1065,7 @@ def add_user(data: dict) -> dict:
     new_user = {
         "id": f"u-{str(uuid.uuid4())[:8]}",
         "username": username,
-        "password": password,
+        "password": hash_password(password),
         "full_name": (data.get("full_name") or username).strip(),
         "email": (data.get("email") or "").strip(),
         "role": (data.get("role") or "User").strip() or "User",
@@ -908,7 +1099,7 @@ def update_user(user_id: str, updates: dict) -> dict:
             if "is_active" in updates and updates["is_active"] is not None:
                 u["is_active"] = bool(updates["is_active"])
             if updates.get("password"):
-                u["password"] = updates["password"].strip()
+                u["password"] = hash_password(updates["password"])
             save_users(users)
             return u
     raise ValueError(f"User {user_id} not found.")
@@ -925,19 +1116,331 @@ def delete_user(user_id: str) -> bool:
 
 def authenticate_user(username: str, password: str) -> dict | None:
     ident = (username or "").strip().lower()
-    if ident == "admin" and password == "PPL123":
+    pw = (password or "").strip()
+    admin_user, admin_pw = _get_admin_credentials()
+    if admin_pw and ident == admin_user and hmac.compare_digest(pw, admin_pw):
         return {"id": "u-admin", "username": "Admin", "role": "Administrator", "full_name": "Administrator"}
-    for u in get_users():
-        if not u.get("is_active", True):
-            continue
-        uname_l = (u.get("username") or "").strip().lower()
-        email_l = (u.get("email") or "").strip().lower()
-        if (uname_l == ident or (email_l and email_l == ident)) and u.get("password") == password:
-            return {
-                "id": u["id"],
-                "username": u["username"],
-                "email": u.get("email", ""),
-                "role": u.get("role", "User"),
-                "full_name": u.get("full_name", u["username"]),
+
+    def _match(users_list: list[dict]) -> dict | None:
+        for u in users_list:
+            if not u.get("is_active", True):
+                continue
+            uname_l = (u.get("username") or "").strip().lower()
+            email_l = (u.get("email") or "").strip().lower()
+            stored_pw = (u.get("password") or "").strip()
+            if (uname_l == ident or (email_l and email_l == ident)) and verify_password(pw, stored_pw):
+                if not stored_pw.startswith("pbkdf2$"):
+                    try:
+                        u["password"] = hash_password(pw)
+                        save_users(users_list)
+                    except Exception:
+                        pass
+                return {
+                    "id": u["id"],
+                    "username": u["username"],
+                    "email": u.get("email", ""),
+                    "role": u.get("role", "User"),
+                    "full_name": u.get("full_name", u["username"]),
+                }
+        return None
+
+    found = _match(get_users())
+    if found:
+        return found
+
+    # Force a fresh MongoDB Atlas lookup (bypass 15s cache / 60s retry cooldown)
+    with mongo_store._MONGO_LOCK:
+        mongo_store._COLL_CACHE.pop("users", None)
+    mongo_store.get_db(force_retry=True)
+    return _match(get_users())
+
+
+# ==========================================
+# CRM PIPELINE LEADS (ADMIN)
+# ==========================================
+CRM_LEADS_FILE = DATA_DIR / "crm_leads.json"
+
+
+def get_crm_leads() -> list[dict]:
+    local = _read_json_cached(CRM_LEADS_FILE, list)
+    remote = mongo_store.load_collection_list("crm_leads", key_field="email", local_fallback=local)
+    return remote if remote is not None else local
+
+
+def save_crm_leads(leads: list[dict]):
+    if not mongo_store.sync_collection_list("crm_leads", leads, key_field="email"):
+        _write_json_cached(CRM_LEADS_FILE, leads)
+
+
+def upsert_crm_lead(email: str, updates: dict, created_by: str = "Admin") -> dict:
+    clean_email = (email or "").strip().lower()
+    if not clean_email or "@" not in clean_email:
+        raise ValueError("Valid email address is required.")
+    owner = (created_by or "Admin").strip()
+    owner_l = owner.lower()
+    with _DATA_LOCK:
+        leads = get_crm_leads()
+        target = next(
+            (l for l in leads if (l.get("email") or "").strip().lower() == clean_email and (l.get("created_by") or "admin").strip().lower() == owner_l),
+            None
+        )
+        if not target:
+            target = {
+                "email": clean_email,
+                "created_by": owner,
+                "name": "",
+                "company": "",
+                "job_title": "",
+                "phone": "",
+                "linkedin": "",
+                "tags": "",
+                "warmth": "Warm",
+                "deal_value": "",
+                "next_follow_up": "",
+                "stage": "New",
+                "notes": "",
+                "updated_at": now_text(),
             }
-    return None
+            leads.append(target)
+        for field in ("name", "company", "job_title", "phone", "linkedin", "tags", "warmth", "deal_value", "next_follow_up", "stage", "notes"):
+            if field in updates and updates[field] is not None:
+                target[field] = str(updates[field]).strip()
+        target["updated_at"] = now_text()
+        save_crm_leads(leads)
+        return target
+
+
+def delete_crm_leads(emails: list[str], owner: str | None = None) -> int:
+    targets = {(e or "").strip().lower() for e in (emails or []) if e}
+    if not targets:
+        return 0
+    owner_l = (owner or "").strip().lower()
+    with _DATA_LOCK:
+        leads = get_crm_leads()
+        kept = [
+            l for l in leads
+            if not (
+                (l.get("email") or "").strip().lower() in targets
+                and (not owner_l or (l.get("created_by") or "admin").strip().lower() == owner_l)
+            )
+        ]
+        removed = len(leads) - len(kept)
+        if removed > 0:
+            save_crm_leads(kept)
+        return removed
+
+
+# ==========================================
+# CAMPAIGNS (MongoDB-Synced Drafts & Status)
+# ==========================================
+CAMPAIGNS_FILE = DATA_DIR / "campaigns.json"
+
+
+def get_campaigns() -> list[dict]:
+    local = _read_json_cached(CAMPAIGNS_FILE, list)
+    remote = mongo_store.load_collection_list("campaigns", key_field="id", local_fallback=local, sort_desc="updated_at")
+    return remote if remote is not None else local
+
+
+def save_campaigns(items: list[dict]):
+    if not mongo_store.sync_collection_list("campaigns", items, key_field="id"):
+        _write_json_cached(CAMPAIGNS_FILE, items)
+
+
+def upsert_campaign(data: dict, created_by: str = "Admin") -> dict:
+    cid = str(data.get("id") or f"camp_{uuid.uuid4().hex[:10]}")
+    owner = (created_by or "Admin").strip()
+    owner_l = owner.lower()
+    with _DATA_LOCK:
+        items = get_campaigns()
+        existing = next((c for c in items if str(c.get("id")) == cid), None)
+        if existing:
+            if owner_l != "admin" and (existing.get("created_by") or "admin").strip().lower() != owner_l:
+                raise PermissionError("Access denied to this campaign.")
+            for k in ("name", "subject", "body", "group_id", "sender_ids", "isActive", "track_opens", "track_clicks", "followup_steps"):
+                if k in data and data[k] is not None:
+                    existing[k] = data[k]
+            existing["updated_at"] = now_text()
+            save_campaigns(items)
+            return existing
+        item = {
+            "id": cid,
+            "name": str(data.get("name") or "Untitled Campaign").strip(),
+            "subject": str(data.get("subject") or ""),
+            "body": str(data.get("body") or ""),
+            "group_id": str(data.get("group_id") or ""),
+            "sender_ids": list(data.get("sender_ids") or []),
+            "isActive": bool(data.get("isActive", True)),
+            "track_opens": bool(data.get("track_opens", False)),
+            "track_clicks": bool(data.get("track_clicks", False)),
+            "followup_steps": list(data.get("followup_steps") or []),
+            "created_by": owner,
+            "created_at": str(data.get("created_at") or now_text()),
+            "updated_at": now_text(),
+        }
+        items.insert(0, item)
+        save_campaigns(items)
+        return item
+
+
+def delete_campaign(campaign_id: str, owner: str | None = None) -> bool:
+    owner_l = (owner or "").strip().lower()
+    with _DATA_LOCK:
+        items = get_campaigns()
+        kept = [
+            c for c in items
+            if not (
+                str(c.get("id")) == str(campaign_id)
+                and (not owner_l or (c.get("created_by") or "admin").strip().lower() == owner_l)
+            )
+        ]
+        if len(kept) == len(items):
+            return False
+        save_campaigns(kept)
+        return True
+
+
+# ==========================================
+# SAVED EMAIL TEMPLATES LIBRARY
+# ==========================================
+TEMPLATES_FILE = DATA_DIR / "email_templates.json"
+
+
+def get_email_templates() -> list[dict]:
+    local = _read_json_cached(TEMPLATES_FILE, list)
+    remote = mongo_store.load_collection_list("email_templates", key_field="id", local_fallback=local, sort_desc="updated_at")
+    return remote if remote is not None else local
+
+
+def save_email_templates(items: list[dict]):
+    if not mongo_store.sync_collection_list("email_templates", items, key_field="id"):
+        _write_json_cached(TEMPLATES_FILE, items)
+
+
+def upsert_email_template(data: dict, created_by: str = "Admin") -> dict:
+    tid = str(data.get("id") or f"tpl_{uuid.uuid4().hex[:10]}")
+    owner = (created_by or "Admin").strip()
+    owner_l = owner.lower()
+    with _DATA_LOCK:
+        items = get_email_templates()
+        existing = next((t for t in items if str(t.get("id")) == tid), None)
+        if existing:
+            if owner_l != "admin" and (existing.get("created_by") or "admin").strip().lower() != owner_l:
+                raise PermissionError("Access denied to this template.")
+            for k in ("name", "subject", "body", "category"):
+                if k in data and data[k] is not None:
+                    existing[k] = str(data[k])
+            existing["updated_at"] = now_text()
+            save_email_templates(items)
+            return existing
+        item = {
+            "id": tid,
+            "name": str(data.get("name") or "Untitled Template").strip(),
+            "subject": str(data.get("subject") or ""),
+            "body": str(data.get("body") or ""),
+            "category": str(data.get("category") or "Outreach").strip(),
+            "created_by": owner,
+            "created_at": now_text(),
+            "updated_at": now_text(),
+        }
+        items.insert(0, item)
+        save_email_templates(items)
+        return item
+
+
+def delete_email_template(tpl_id: str, owner: str | None = None) -> bool:
+    owner_l = (owner or "").strip().lower()
+    with _DATA_LOCK:
+        items = get_email_templates()
+        kept = [
+            t for t in items
+            if not (
+                str(t.get("id")) == str(tpl_id)
+                and (not owner_l or (t.get("created_by") or "admin").strip().lower() == owner_l)
+            )
+        ]
+        if len(kept) == len(items):
+            return False
+        save_email_templates(kept)
+        return True
+
+
+# ==========================================
+# UNSUBSCRIBED / OPT-OUT SUPPRESSION LIST
+# ==========================================
+UNSUB_FILE = DATA_DIR / "unsubscribed_emails.json"
+
+
+def get_unsubscribed_emails() -> dict[str, dict]:
+    local = _read_json_cached(UNSUB_FILE, dict)
+    remote = mongo_store.load_collection_list("unsubscribed_emails", key_field="email", local_fallback=list(local.values()))
+    if remote is not None:
+        return {(x.get("email") or "").strip().lower(): x for x in remote if x.get("email")}
+    return local
+
+
+def save_unsubscribed_emails(data: dict[str, dict]):
+    if not mongo_store.sync_collection_list("unsubscribed_emails", list(data.values()), key_field="email"):
+        _write_json_cached(UNSUB_FILE, data)
+
+
+def add_unsubscribed_email(email: str, reason: str = "User unsubscribed", campaign_id: str = "") -> dict:
+    clean = (email or "").strip().lower()
+    if not clean or "@" not in clean:
+        raise ValueError("Valid email address is required.")
+    with _DATA_LOCK:
+        data = get_unsubscribed_emails()
+        rec = {
+            "email": clean,
+            "reason": reason or "User unsubscribed",
+            "campaign_id": str(campaign_id or ""),
+            "unsubscribed_at": now_text(),
+        }
+        data[clean] = rec
+        save_unsubscribed_emails(data)
+        return rec
+
+
+def is_email_unsubscribed(email: str) -> bool:
+    clean = (email or "").strip().lower()
+    if not clean:
+        return False
+    return clean in get_unsubscribed_emails()
+
+
+# ==========================================
+# OPEN & CLICK TRACKING EVENTS
+# ==========================================
+TRACKING_FILE = DATA_DIR / "tracking_events.json"
+
+
+def get_tracking_events() -> list[dict]:
+    local = _read_json_cached(TRACKING_FILE, list)
+    remote = mongo_store.load_collection_list("tracking_events", key_field="id", local_fallback=local, sort_desc="created_at")
+    return remote if remote is not None else local
+
+
+def save_tracking_events(items: list[dict]):
+    if not mongo_store.sync_collection_list("tracking_events", items, key_field="id"):
+        _write_json_cached(TRACKING_FILE, items)
+
+
+def record_tracking_event(event_type: str, tracking_id: str, meta: dict | None = None) -> dict:
+    m = meta or {}
+    with _DATA_LOCK:
+        items = get_tracking_events()
+        evt = {
+            "id": f"trk_{uuid.uuid4().hex[:12]}",
+            "tracking_id": str(tracking_id),
+            "event_type": str(event_type),  # "open" | "click"
+            "email": str(m.get("email") or "").strip().lower(),
+            "campaign_id": str(m.get("campaign_id") or ""),
+            "url": str(m.get("url") or ""),
+            "created_by": str(m.get("created_by") or "Admin"),
+            "created_at": now_text(),
+        }
+        items.insert(0, evt)
+        if len(items) > 5000:
+            items = items[:5000]
+        save_tracking_events(items)
+        return evt

@@ -1,33 +1,45 @@
 import csv
 import io
+import json
 import os
+import re
+import tempfile
+import threading
+import time
 import uuid
-from datetime import datetime, date
+from datetime import datetime, date, timezone, timedelta
 from typing import Optional
 from fastapi import FastAPI, HTTPException, Depends, Header, UploadFile, File, Form, Request
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse, Response, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 from pathlib import Path
+import base64
 
 from data_manager import (
     get_senders, add_sender, update_sender, delete_sender, update_sender_limit,
-    get_sessions, get_session, create_session, delete_session,
+    get_sessions, get_session, create_session, update_session, delete_session,
     load_daily_counts, load_contacts_csv, get_saved_draft, save_draft,
     get_groups, get_group, create_group, update_group, delete_group,
     remove_emails_from_group, is_email_bounced, get_bounced_emails,
     get_invalid_emails, record_invalid_emails, get_validated_emails,
-    record_validated_emails, upsert_validated_group, delete_master_email,
-    get_scheduled_jobs, create_scheduled_job, cancel_scheduled_job,
+    record_validated_emails, upsert_validated_group, delete_master_email, upsert_master_email,
+    get_scheduled_jobs, create_scheduled_job, update_scheduled_job, save_scheduled_jobs, cancel_scheduled_job,
     get_users, add_user, update_user, delete_user, authenticate_user,
+    get_crm_leads, upsert_crm_lead, delete_crm_leads,
+    get_campaigns, upsert_campaign, delete_campaign,
+    get_email_templates, upsert_email_template, delete_email_template,
+    get_unsubscribed_emails, add_unsubscribed_email, is_email_unsubscribed,
+    get_tracking_events, record_tracking_event,
     now_text, today_text
 )
 from validator_engine import validate_emails_batch, validate_single_email
 from email_engine import (
     ACTIVE_TASKS, start_sending_background, test_smtp_connection,
-    personalize_text, make_email_message
+    personalize_text, make_email_message, fetch_inbox_replies, send_reply_email,
+    verify_unsubscribe_token, build_unsubscribe_url,
 )
 import ngrok_manager
 import mongo_store
@@ -63,51 +75,153 @@ STATIC_DIR.mkdir(exist_ok=True)
 app = FastAPI(title="Profilent Mass Mail Sender", version="2.0.0")
 app.add_middleware(GZipMiddleware, minimum_size=500)
 
+
+@app.exception_handler(Exception)
+async def _unhandled_exception_handler(request: Request, exc: Exception):
+    print(f"[SERVER ERROR] {request.method} {request.url.path}: {exc}")
+    return JSONResponse(status_code=500, content={"detail": "An unexpected server error occurred."})
+
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
-# Simple Admin session tokens (persisted across server reloads/restarts)
-TOKENS_FILE = BASE_DIR / "data" / "active_tokens.json"
+@app.middleware("http")
+async def add_no_cache_static_headers(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/static/img/"):
+        response.headers["Cache-Control"] = "public, max-age=86400"
+    elif request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+    return response
+
+# Session tokens (7-day TTL, backed by MongoDB auth_tokens collection with local temp fallback)
+TOKEN_TTL_SECONDS = 7 * 24 * 3600
+_TEMP_TOKEN_DIR = Path(tempfile.gettempdir()) / "massmailsender_tokens"
+TOKENS_FILE = _TEMP_TOKEN_DIR / "active_tokens.json"
+TOKEN_USERS_FILE = _TEMP_TOKEN_DIR / "token_users.json"
+TOKEN_EXPIRY_FILE = _TEMP_TOKEN_DIR / "token_expiry.json"
+_AUTH_TTL_INDEX_READY = False
+
+
+def _load_json_safe(path: Path, default):
+    try:
+        if path.exists():
+            with open(path, "r", encoding="utf-8") as f:
+                return json.load(f)
+    except Exception:
+        pass
+    return default
+
 
 def _load_active_tokens() -> set:
-    try:
-        if TOKENS_FILE.exists():
-            import json
-            with open(TOKENS_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                if isinstance(data, list):
-                    return set(data)
-    except Exception:
-        pass
-    return set()
+    data = _load_json_safe(TOKENS_FILE, [])
+    return set(data) if isinstance(data, list) else set()
 
-TOKEN_USERS_FILE = BASE_DIR / "data" / "token_users.json"
 
 def _load_token_users() -> dict[str, dict]:
-    try:
-        if TOKEN_USERS_FILE.exists():
-            import json
-            with open(TOKEN_USERS_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                if isinstance(data, dict):
-                    return data
-    except Exception:
-        pass
-    return {}
+    data = _load_json_safe(TOKEN_USERS_FILE, {})
+    return data if isinstance(data, dict) else {}
+
+
+def _load_token_expiry() -> dict[str, float]:
+    data = _load_json_safe(TOKEN_EXPIRY_FILE, {})
+    return {k: float(v) for k, v in data.items()} if isinstance(data, dict) else {}
+
 
 def _save_active_tokens():
     try:
-        import json
         TOKENS_FILE.parent.mkdir(parents=True, exist_ok=True)
         with open(TOKENS_FILE, "w", encoding="utf-8") as f:
             json.dump(list(ACTIVE_TOKENS), f)
         with open(TOKEN_USERS_FILE, "w", encoding="utf-8") as f:
             json.dump(TOKEN_USERS, f)
+        with open(TOKEN_EXPIRY_FILE, "w", encoding="utf-8") as f:
+            json.dump(TOKEN_EXPIRY, f)
     except Exception:
         pass
 
+
 ACTIVE_TOKENS = _load_active_tokens()
 TOKEN_USERS: dict[str, dict] = _load_token_users()
+TOKEN_EXPIRY: dict[str, float] = _load_token_expiry()
+
+
+def _ensure_auth_ttl_index(db):
+    global _AUTH_TTL_INDEX_READY
+    if _AUTH_TTL_INDEX_READY or db is None:
+        return
+    try:
+        db["auth_tokens"].create_index("expires_at", expireAfterSeconds=0)
+        _AUTH_TTL_INDEX_READY = True
+    except Exception:
+        pass
+
+
+def _register_token(token: str, user: dict):
+    exp_ts = time.time() + TOKEN_TTL_SECONDS
+    ACTIVE_TOKENS.add(token)
+    TOKEN_USERS[token] = user
+    TOKEN_EXPIRY[token] = exp_ts
+    _save_active_tokens()
+    db = mongo_store.get_db()
+    if db is not None:
+        try:
+            _ensure_auth_ttl_index(db)
+            exp_dt = datetime.now(timezone.utc) + timedelta(seconds=TOKEN_TTL_SECONDS)
+            db["auth_tokens"].replace_one(
+                {"_id": token},
+                {"_id": token, "token": token, "user": user, "expires_at": exp_dt, "created_at": now_text()},
+                upsert=True,
+            )
+        except Exception:
+            pass
+
+
+def _revoke_token(token: str):
+    ACTIVE_TOKENS.discard(token)
+    TOKEN_USERS.pop(token, None)
+    TOKEN_EXPIRY.pop(token, None)
+    _save_active_tokens()
+    db = mongo_store.get_db()
+    if db is not None:
+        try:
+            db["auth_tokens"].delete_one({"_id": token})
+        except Exception:
+            pass
+
+
+def _is_token_valid(token: str) -> bool:
+    if not token:
+        return False
+    now_ts = time.time()
+    if token in ACTIVE_TOKENS:
+        exp_ts = TOKEN_EXPIRY.get(token)
+        if exp_ts is not None and exp_ts <= now_ts:
+            _revoke_token(token)
+            return False
+        return True
+    db = mongo_store.get_db()
+    if db is not None:
+        try:
+            doc = db["auth_tokens"].find_one({"_id": token})
+            if doc:
+                exp_dt = doc.get("expires_at")
+                if isinstance(exp_dt, datetime):
+                    if exp_dt.tzinfo is None:
+                        exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+                    if exp_dt <= datetime.now(timezone.utc):
+                        db["auth_tokens"].delete_one({"_id": token})
+                        return False
+                    exp_ts = exp_dt.timestamp()
+                else:
+                    exp_ts = now_ts + TOKEN_TTL_SECONDS
+                ACTIVE_TOKENS.add(token)
+                if isinstance(doc.get("user"), dict):
+                    TOKEN_USERS[token] = doc["user"]
+                TOKEN_EXPIRY[token] = exp_ts
+                return True
+        except Exception:
+            pass
+    return False
 
 def _get_username_from_auth(authorization: Optional[str]) -> str:
     if authorization and authorization.startswith("Bearer "):
@@ -117,15 +231,19 @@ def _get_username_from_auth(authorization: Optional[str]) -> str:
             return u["username"]
     return "Admin"
 
+def _is_admin_auth(authorization: Optional[str]) -> bool:
+    if authorization and authorization.startswith("Bearer "):
+        tok = authorization.split("Bearer ")[1].strip()
+        u = TOKEN_USERS.get(tok)
+        if u:
+            uname_l = (u.get("username") or "").strip().lower()
+            role_l = (u.get("role") or "").strip().lower()
+            return uname_l == "admin" or role_l in ("admin", "administrator")
+    return False
+
 # Models
 class LoginRequest(BaseModel):
     username: str
-    password: str
-
-class RegisterRequest(BaseModel):
-    full_name: Optional[str] = ""
-    username: str
-    email: Optional[str] = ""
     password: str
 
 class SenderCreate(BaseModel):
@@ -140,6 +258,10 @@ class SenderCreate(BaseModel):
     password: Optional[str] = ""
     signature: Optional[str] = ""
     is_active: Optional[bool] = True
+    min_delay_sec: Optional[float] = 2.0
+    max_delay_sec: Optional[float] = 5.0
+    warmup_enabled: Optional[bool] = False
+    warmup_daily_increment: Optional[int] = 10
 
 class SenderUpdate(BaseModel):
     email: Optional[str] = None
@@ -153,6 +275,10 @@ class SenderUpdate(BaseModel):
     password: Optional[str] = None
     signature: Optional[str] = None
     is_active: Optional[bool] = None
+    min_delay_sec: Optional[float] = None
+    max_delay_sec: Optional[float] = None
+    warmup_enabled: Optional[bool] = None
+    warmup_daily_increment: Optional[int] = None
 
 class TestConnectionRequest(BaseModel):
     password: Optional[str] = ""
@@ -186,9 +312,12 @@ class SendRequest(BaseModel):
     dry_run: bool = False
     session_name: Optional[str] = None
     pause_seconds: Optional[float] = 2.0
-    is_follow_up: Optional[bool] = False
+    attachments: list[dict] = []
     is_follow_up: Optional[bool] = False
     follow_up_to: Optional[str] = None
+    track_opens: Optional[bool] = False
+    track_clicks: Optional[bool] = False
+    followup_steps: list[dict] = []
 
 class GroupCreateRequest(BaseModel):
     name: str
@@ -219,8 +348,12 @@ class ScheduleSendRequest(BaseModel):
     session_name: Optional[str] = None
     scheduled_time: str # "YYYY-MM-DDTHH:MM" or "YYYY-MM-DD HH:MM"
     timezone: str = "UTC"
+    attachments: list[dict] = []
     is_follow_up: Optional[bool] = False
     follow_up_to: Optional[str] = None
+    track_opens: Optional[bool] = False
+    track_clicks: Optional[bool] = False
+    followup_steps: list[dict] = []
 
 class FollowUpRequest(BaseModel):
     parent_session_id: str
@@ -237,7 +370,7 @@ class FollowUpRequest(BaseModel):
     timezone: Optional[str] = "UTC"
 
 class NgrokStartRequest(BaseModel):
-    port: Optional[int] = 8080
+    port: Optional[int] = 5000
     authtoken: Optional[str] = None
     domain: Optional[str] = None
 
@@ -262,21 +395,101 @@ class UserUpdateRequest(BaseModel):
     role: Optional[str] = None
     is_active: Optional[bool] = None
 
+class UserCampaignRequest(BaseModel):
+    name: str
+    sender_email: Optional[str] = ""
+    group_name: Optional[str] = ""
+    subject: Optional[str] = ""
+    status: Optional[str] = "in_progress"
+    total_recipients: Optional[int] = 0
+    scheduled_time_str: Optional[str] = None
+
+class ReplySendRequest(BaseModel):
+    sender_id: str
+    to_email: str
+    subject: str
+    body: str
+    in_reply_to: Optional[str] = ""
+    password: Optional[str] = ""
+
+class CrmLeadUpdateRequest(BaseModel):
+    stage: Optional[str] = None
+    notes: Optional[str] = None
+    name: Optional[str] = None
+    company: Optional[str] = None
+    job_title: Optional[str] = None
+    phone: Optional[str] = None
+    linkedin: Optional[str] = None
+    tags: Optional[str] = None
+    warmth: Optional[str] = None
+    deal_value: Optional[str] = None
+    next_follow_up: Optional[str] = None
+
+class CrmLeadCreateRequest(BaseModel):
+    email: str
+    name: Optional[str] = ""
+    company: Optional[str] = ""
+    job_title: Optional[str] = ""
+    phone: Optional[str] = ""
+    linkedin: Optional[str] = ""
+    tags: Optional[str] = ""
+    warmth: Optional[str] = "Warm"
+    deal_value: Optional[str] = ""
+    next_follow_up: Optional[str] = ""
+    stage: Optional[str] = "New"
+    notes: Optional[str] = ""
+
+class CrmBulkActionRequest(BaseModel):
+    emails: list[str]
+    action: str # "stage", "tag", "delete"
+    value: Optional[str] = ""
+
 # Auth dependency (Master Dashboard requires Admin Bearer token; Campaign section is open)
 def verify_master_admin(authorization: Optional[str] = Header(None)):
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Unauthorized: Please log in as Admin.")
     token = authorization.split("Bearer ")[1].strip()
-    if token not in ACTIVE_TOKENS:
+    if not _is_token_valid(token):
+        raise HTTPException(status_code=401, detail="Session expired or invalid. Please log in again.")
+    user = TOKEN_USERS.get(token)
+    if user:
+        uname_l = (user.get("username") or "").strip().lower()
+        role_l = (user.get("role") or "").strip().lower()
+        if uname_l != "admin" and role_l not in ("admin", "administrator"):
+            raise HTTPException(status_code=403, detail="Forbidden: Admin credentials required.")
+    return True
+
+def verify_user(authorization: Optional[str] = Header(None)):
+    """Verify that the caller has a valid, non-expired Bearer session token."""
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Unauthorized: Please log in.")
+    token = authorization.split("Bearer ", 1)[1].strip()
+    if not _is_token_valid(token):
         raise HTTPException(status_code=401, detail="Session expired or invalid. Please log in again.")
     return True
 
-def verify_admin():
-    return True
+# Backward-compatible alias for existing route dependencies
+verify_admin = verify_user
 
 # --------------------------------------------------
 # FRONTEND ROOT ROUTE
 # --------------------------------------------------
+@app.get("/api/dev/version")
+def get_dev_asset_version():
+    """Return latest mtime signature of frontend assets for automatic browser live-reload."""
+    watched = [
+        TEMPLATES_DIR / "index.html",
+        STATIC_DIR / "js" / "app.js",
+        STATIC_DIR / "css" / "outlook.css",
+    ]
+    mtimes = []
+    for p in watched:
+        try:
+            mtimes.append(str(p.stat().st_mtime_ns))
+        except Exception:
+            mtimes.append("0")
+    return {"version": "-".join(mtimes)}
+
 @app.get("/", response_class=HTMLResponse)
 def index_page(request: Request):
     return templates.TemplateResponse(
@@ -288,70 +501,77 @@ def index_page(request: Request):
 # --------------------------------------------------
 # AUTH ENDPOINTS
 # --------------------------------------------------
-@app.post("/api/register")
-def register_user(req: RegisterRequest):
-    """Allow a new user to self-register, save to Users DB, and open their own campaign workspace."""
-    username = (req.username or "").strip()
-    email = (req.email or "").strip().lower()
-    password = (req.password or "").strip()
-    if not username and email:
-        username = email.split("@")[0]
-    if not username:
-        raise HTTPException(status_code=400, detail="Username is required.")
-    if len(password) < 4:
-        raise HTTPException(status_code=400, detail="Password must be at least 4 characters.")
-    if email and any((u.get("email") or "").strip().lower() == email for u in get_users()):
-        raise HTTPException(status_code=400, detail=f"Email '{email}' is already registered.")
-    try:
-        u = add_user({
-            "username": username,
-            "password": password,
-            "full_name": (req.full_name or username).strip(),
-            "email": email,
-            "role": "User",
-            "is_active": True,
-        })
-        user_info = {
-            "id": u["id"],
-            "username": u["username"],
-            "email": u.get("email", ""),
-            "role": u.get("role", "User"),
-            "full_name": u.get("full_name", u["username"]),
-        }
-        token = str(uuid.uuid4())
-        ACTIVE_TOKENS.add(token)
-        TOKEN_USERS[token] = user_info
-        _save_active_tokens()
-        return {"success": True, "token": token, "user": user_info}
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+_LOGIN_RATE_LOCK = threading.Lock()
+_LOGIN_FAILURES: dict[str, list[float]] = {}
+_LOGIN_MAX_ATTEMPTS = 10
+_LOGIN_WINDOW_SECONDS = 300
+
+
+def _login_rate_key(request: Request, username: str) -> str:
+    ip = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip() or (request.client.host if request.client else "unknown")
+    return f"{ip}::{(username or '').strip().lower()}"
+
+
+def _is_login_rate_limited(key: str) -> bool:
+    cutoff = time.time() - _LOGIN_WINDOW_SECONDS
+    with _LOGIN_RATE_LOCK:
+        hits = [t for t in _LOGIN_FAILURES.get(key, []) if t > cutoff]
+        if hits:
+            _LOGIN_FAILURES[key] = hits
+        else:
+            _LOGIN_FAILURES.pop(key, None)
+        return len(hits) >= _LOGIN_MAX_ATTEMPTS
+
+
+def _record_login_failure(key: str):
+    now = time.time()
+    cutoff = now - _LOGIN_WINDOW_SECONDS
+    with _LOGIN_RATE_LOCK:
+        hits = [t for t in _LOGIN_FAILURES.get(key, []) if t > cutoff]
+        hits.append(now)
+        _LOGIN_FAILURES[key] = hits
+
+
+def _clear_login_failures(key: str):
+    with _LOGIN_RATE_LOCK:
+        _LOGIN_FAILURES.pop(key, None)
+
 
 @app.post("/api/login")
-def login(req: LoginRequest):
+def login(req: LoginRequest, request: Request):
+    rate_key = _login_rate_key(request, req.username)
+    if _is_login_rate_limited(rate_key):
+        raise HTTPException(
+            status_code=429,
+            detail="Too many failed login attempts. Please wait 5 minutes before trying again.",
+        )
     user = authenticate_user(req.username, req.password)
     if user:
+        _clear_login_failures(rate_key)
         token = str(uuid.uuid4())
-        ACTIVE_TOKENS.add(token)
-        TOKEN_USERS[token] = user
-        _save_active_tokens()
+        _register_token(token, user)
         return {
             "success": True,
             "token": token,
             "user": user
         }
+    _record_login_failure(rate_key)
+    if (req.username or "").strip().lower() != "admin" and mongo_store.get_db() is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Cannot connect to MongoDB Atlas to verify user credentials. Please whitelist your current IP in MongoDB Atlas Network Access."
+        )
     raise HTTPException(status_code=401, detail="Invalid username or password.")
 
 @app.post("/api/logout")
 def logout(authorization: Optional[str] = Header(None)):
     if authorization and authorization.startswith("Bearer "):
         token = authorization.split("Bearer ")[1].strip()
-        ACTIVE_TOKENS.discard(token)
-        TOKEN_USERS.pop(token, None)
-        _save_active_tokens()
+        _revoke_token(token)
     return {"success": True, "message": "Logged out successfully."}
 
 @app.get("/api/me")
-def check_me(authorization: Optional[str] = Header(None), auth: bool = Depends(verify_master_admin)):
+def check_me(authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
     tok = authorization.split("Bearer ")[1].strip() if authorization and authorization.startswith("Bearer ") else ""
     user = TOKEN_USERS.get(tok) or {"username": "Admin", "role": "Administrator"}
     return {"authenticated": True, "user": user}
@@ -488,25 +708,42 @@ def list_contacts(auth: bool = Depends(verify_admin)):
     return {"total": len(contacts), "contacts": contacts}
 
 @app.get("/api/groups")
-def list_groups(auth: bool = Depends(verify_admin)):
-    return get_groups()
+def list_groups(authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
+    groups = get_groups()
+    if _is_admin_auth(authorization):
+        if not groups:
+            return [create_group("Default Prospects", [], created_by="Admin")]
+        return groups
+    uname = _get_username_from_auth(authorization).strip()
+    uname_l = uname.lower()
+    user_groups = [g for g in groups if (g.get("created_by") or "admin").strip().lower() == uname_l]
+    if not user_groups:
+        user_groups = [create_group("Default Prospects", [], created_by=uname)]
+    return user_groups
 
 @app.get("/api/groups/{group_id}")
-def view_group(group_id: str, auth: bool = Depends(verify_admin)):
+def view_group(group_id: str, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
     grp = get_group(group_id)
     if not grp:
         raise HTTPException(status_code=404, detail="Group not found.")
+    if not _is_admin_auth(authorization) and (grp.get("created_by") or "admin").strip().lower() != _get_username_from_auth(authorization).strip().lower():
+        raise HTTPException(status_code=403, detail="Access denied to this group.")
     return grp
 
 @app.post("/api/groups")
-def create_new_group(req: GroupCreateRequest, auth: bool = Depends(verify_admin)):
+def create_new_group(req: GroupCreateRequest, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
     if not req.name.strip():
         raise HTTPException(status_code=400, detail="Group name is required.")
-    new_grp = create_group(req.name, req.contacts)
+    new_grp = create_group(req.name, req.contacts, created_by=_get_username_from_auth(authorization))
     return {"success": True, "group": new_grp}
 
 @app.put("/api/groups/{group_id}")
-def edit_group(group_id: str, req: GroupUpdateRequest, auth: bool = Depends(verify_admin)):
+def edit_group(group_id: str, req: GroupUpdateRequest, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
+    grp = get_group(group_id)
+    if not grp:
+        raise HTTPException(status_code=404, detail="Group not found.")
+    if not _is_admin_auth(authorization) and (grp.get("created_by") or "admin").strip().lower() != _get_username_from_auth(authorization).strip().lower():
+        raise HTTPException(status_code=403, detail="Access denied to this group.")
     try:
         updated = update_group(group_id, req.dict(exclude_unset=True))
         return {"success": True, "group": updated}
@@ -514,7 +751,12 @@ def edit_group(group_id: str, req: GroupUpdateRequest, auth: bool = Depends(veri
         raise HTTPException(status_code=400, detail=str(e))
 
 @app.delete("/api/groups/{group_id}")
-def remove_group(group_id: str, auth: bool = Depends(verify_admin)):
+def remove_group(group_id: str, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
+    grp = get_group(group_id)
+    if not grp:
+        raise HTTPException(status_code=404, detail="Group not found.")
+    if not _is_admin_auth(authorization) and (grp.get("created_by") or "admin").strip().lower() != _get_username_from_auth(authorization).strip().lower():
+        raise HTTPException(status_code=403, detail="Access denied to this group.")
     ok = delete_group(group_id)
     if not ok:
         raise HTTPException(status_code=404, detail="Group not found.")
@@ -548,30 +790,115 @@ def clean_group_contacts(group_id: str, req: CleanGroupRequest, auth: bool = Dep
     removed_count = before_count - len(updated.get("contacts", []))
     return {"success": True, "removed_count": removed_count, "group": updated}
 
+def _parse_xlsx_rows(content: bytes) -> tuple[list[str], list[dict]]:
+    """Parse the first worksheet of an .xlsx/.xlsm file using Python's stdlib zipfile & XML parser."""
+    import zipfile
+    import xml.etree.ElementTree as ET
+
+    def _col_index(ref: str) -> int:
+        idx = 0
+        for ch in ref:
+            if ch.isalpha():
+                idx = idx * 26 + (ord(ch.upper()) - ord("A") + 1)
+            else:
+                break
+        return max(0, idx - 1)
+
+    with zipfile.ZipFile(io.BytesIO(content)) as zf:
+        shared_strings: list[str] = []
+        if "xl/sharedStrings.xml" in zf.namelist():
+            root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            for si in root.iter():
+                if si.tag.endswith("}si") or si.tag == "si":
+                    parts = [t.text or "" for t in si.iter() if t.tag.endswith("}t") or t.tag == "t"]
+                    shared_strings.append("".join(parts))
+
+        sheet_names = sorted(n for n in zf.namelist() if n.startswith("xl/worksheets/sheet") and n.endswith(".xml"))
+        if not sheet_names:
+            return [], []
+
+        sheet_root = ET.fromstring(zf.read(sheet_names[0]))
+        parsed_rows: list[list[str]] = []
+        for row_el in sheet_root.iter():
+            if not (row_el.tag.endswith("}row") or row_el.tag == "row"):
+                continue
+            row_vals: dict[int, str] = {}
+            max_col = -1
+            for c_el in row_el:
+                if not (c_el.tag.endswith("}c") or c_el.tag == "c"):
+                    continue
+                col_idx = _col_index(c_el.attrib.get("r", "")) if c_el.attrib.get("r") else (max_col + 1)
+                max_col = max(max_col, col_idx)
+                ctype = c_el.attrib.get("t", "")
+                val_text = ""
+                if ctype == "inlineStr":
+                    val_text = "".join(t.text or "" for t in c_el.iter() if t.tag.endswith("}t") or t.tag == "t")
+                else:
+                    v_el = next((ch for ch in c_el if ch.tag.endswith("}v") or ch.tag == "v"), None)
+                    raw_v = (v_el.text or "") if v_el is not None else ""
+                    if ctype == "s" and raw_v.isdigit():
+                        s_idx = int(raw_v)
+                        val_text = shared_strings[s_idx] if s_idx < len(shared_strings) else ""
+                    else:
+                        val_text = raw_v
+                row_vals[col_idx] = val_text.strip()
+            if max_col >= 0:
+                parsed_rows.append([row_vals.get(i, "") for i in range(max_col + 1)])
+
+    if not parsed_rows:
+        return [], []
+    fieldnames = [h.strip() for h in parsed_rows[0]]
+    clean_rows = []
+    for row in parsed_rows[1:]:
+        cleaned = {}
+        for idx, col_name in enumerate(fieldnames):
+            if not col_name:
+                continue
+            cleaned[col_name] = row[idx].strip() if idx < len(row) else ""
+        if any(cleaned.values()):
+            clean_rows.append(cleaned)
+    return fieldnames, clean_rows
+
+
 @app.post("/api/contacts/csv-preview")
 async def preview_csv_for_mapping(file: UploadFile = File(...), auth: bool = Depends(verify_admin)):
     content = await file.read()
-    encodings = ("utf-8-sig", "utf-8", "cp1252", "latin1")
-    text = None
-    for enc in encodings:
+    fname = (file.filename or "").lower()
+    is_xlsx = fname.endswith((".xlsx", ".xlsm")) or content[:4] == b"PK\x03\x04"
+
+    fieldnames: list[str] = []
+    clean_rows: list[dict] = []
+
+    if is_xlsx:
         try:
-            text = content.decode(enc)
-            break
-        except Exception:
-            continue
-    if text is None:
-        text = content.decode("latin1", errors="replace")
+            fieldnames, clean_rows = _parse_xlsx_rows(content)
+            if not fieldnames:
+                raise HTTPException(status_code=400, detail="Excel file is empty or has no header row.")
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"Failed to read Excel file: {str(e)}")
+    else:
+        encodings = ("utf-8-sig", "utf-8", "cp1252", "latin1")
+        text = None
+        for enc in encodings:
+            try:
+                text = content.decode(enc)
+                break
+            except Exception:
+                continue
+        if text is None:
+            text = content.decode("latin1", errors="replace")
 
-    reader = csv.DictReader(io.StringIO(text))
-    fieldnames = reader.fieldnames or []
-    rows = list(reader)
-
-    # Clean empty rows
-    clean_rows = []
-    for r in rows:
-        cleaned = {k.strip(): (v or "").strip() for k, v in r.items() if k}
-        if any(cleaned.values()):
-            clean_rows.append(cleaned)
+        try:
+            reader = csv.DictReader(io.StringIO(text.replace("\x00", "")))
+            fieldnames = reader.fieldnames or []
+            for r in reader:
+                cleaned = {k.strip(): (v or "").strip() for k, v in r.items() if k}
+                if any(cleaned.values()):
+                    clean_rows.append(cleaned)
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"Failed to parse CSV file: {str(e)}")
 
     return {
         "total_rows": len(clean_rows),
@@ -581,7 +908,7 @@ async def preview_csv_for_mapping(file: UploadFile = File(...), auth: bool = Dep
     }
 
 @app.post("/api/contacts/import-mapped")
-def import_mapped_csv_contacts(req: CsvImportMappedRequest, auth: bool = Depends(verify_admin)):
+def import_mapped_csv_contacts(req: CsvImportMappedRequest, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
     """
     Imports contacts using custom field mapping and saves them into a named Group.
     Field mapping example: {"Email Address": "email", "First Name": "first_name", "Company": "company_name"}
@@ -607,7 +934,7 @@ def import_mapped_csv_contacts(req: CsvImportMappedRequest, auth: bool = Depends
     if not mapped_contacts:
         raise HTTPException(status_code=400, detail="No contacts with valid email addresses found after applying field mapping.")
 
-    new_group = create_group(req.group_name, mapped_contacts)
+    new_group = create_group(req.group_name, mapped_contacts, created_by=_get_username_from_auth(authorization))
     return {
         "success": True,
         "message": f"Successfully created group '{new_group['name']}' with {new_group['contact_count']} contacts.",
@@ -689,8 +1016,20 @@ def export_validated_csv(req: ValidateRequest, auth: bool = Depends(verify_admin
 # --------------------------------------------------
 # SENDING ENGINE (Direct Sent & Validated Sent)
 # --------------------------------------------------
+def _get_public_base_url(request: Request) -> str:
+    """Resolve public HTTPS base URL via PUBLIC_BASE_URL env, proxy headers, or request.base_url."""
+    env_url = (os.environ.get("PUBLIC_BASE_URL") or "").strip().rstrip("/")
+    if env_url:
+        return env_url
+    xf_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    xf_host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
+    if xf_proto and xf_host:
+        return f"{xf_proto}://{xf_host}".rstrip("/")
+    return str(request.base_url).rstrip("/")
+
+
 @app.post("/api/send")
-def trigger_send(req: SendRequest, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
+def trigger_send(req: SendRequest, request: Request, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
     recipients = req.recipients
     if not recipients:
         raise HTTPException(status_code=400, detail="No recipients provided.")
@@ -699,11 +1038,14 @@ def trigger_send(req: SendRequest, authorization: Optional[str] = Header(None), 
     if len(recipients) > 200:
         raise HTTPException(status_code=400, detail="Batch size exceeds safe limit (max 200 at a time).")
 
-    # Always filter out previously bounced emails in a single lookup so they are never sent again
+    # Always filter out previously bounced or unsubscribed emails so they are never sent again
     recipients, bounced_skipped_list = _filter_bounced_recipients(recipients)
+    unsub_set = {k.strip().lower() for k in get_unsubscribed_emails().keys() if k}
+    if unsub_set:
+        recipients = [r for r in recipients if (r.get("email") or "").strip().lower() not in unsub_set]
     bounced_skipped = len(bounced_skipped_list)
     if not recipients:
-        raise HTTPException(status_code=400, detail="All selected recipient emails have previously bounced and are suppressed.")
+        raise HTTPException(status_code=400, detail="All selected recipient emails are bounced or unsubscribed.")
 
     # If Validated Send, filter or validate
     valid_count = len(recipients)
@@ -757,6 +1099,8 @@ def trigger_send(req: SendRequest, authorization: Optional[str] = Header(None), 
         "details": []
     })
 
+    tracking_base_url = _get_public_base_url(request)
+
     # Start sending in background thread
     start_sending_background(
         session_id=session_id,
@@ -768,8 +1112,48 @@ def trigger_send(req: SendRequest, authorization: Optional[str] = Header(None), 
         dry_run=req.dry_run,
         pause_seconds=req.pause_seconds or 2.0,
         sender_passwords=req.sender_passwords,
-        sender_batch_limits=req.sender_batch_limits
+        sender_batch_limits=req.sender_batch_limits,
+        attachments=req.attachments,
+        tracking_base_url=tracking_base_url,
+        track_opens=bool(req.track_opens),
+        track_clicks=bool(req.track_clicks),
     )
+
+    # Schedule any multi-step follow-up sequences (auto-skipped if recipient replies or unsubscribes)
+    if req.followup_steps:
+        owner = _get_username_from_auth(authorization)
+        for idx, step in enumerate(req.followup_steps):
+            delay_days = max(1, int(step.get("delay_days") or 3))
+            step_subj = (step.get("subject") or f"Re: {req.subject}").strip()
+            step_body = (step.get("body") or "").strip()
+            if not step_body:
+                continue
+            target_dt = datetime.now(timezone.utc) + timedelta(days=delay_days)
+            create_scheduled_job({
+                "session_name": f"{req.session_name or 'Campaign'} · Follow-Up #{idx + 1} (+{delay_days}d)",
+                "type": req.type,
+                "created_by": owner,
+                "sender_ids": req.sender_ids,
+                "sender_passwords": req.sender_passwords,
+                "sender_batch_limits": req.sender_batch_limits,
+                "recipients": recipients,
+                "group_id": req.group_id,
+                "group_name": req.group_name,
+                "subject": step_subj,
+                "body": step_body,
+                "signature": req.signature,
+                "dry_run": req.dry_run,
+                "pause_seconds": req.pause_seconds or 2.0,
+                "attachments": req.attachments,
+                "scheduled_time_local": target_dt.strftime("%Y-%m-%d %H:%M"),
+                "timezone": "UTC",
+                "target_timestamp": target_dt.timestamp(),
+                "is_follow_up": True,
+                "stop_on_reply": True,
+                "tracking_base_url": tracking_base_url,
+                "track_opens": bool(req.track_opens),
+                "track_clicks": bool(req.track_clicks),
+            })
 
     return {
         "success": True,
@@ -838,7 +1222,38 @@ def list_sessions(scope: Optional[str] = None, authorization: Optional[str] = He
     if scope == "user":
         uname_l = _get_username_from_auth(authorization).strip().lower()
         sessions = [s for s in sessions if (s.get("created_by") or "admin").strip().lower() == uname_l]
-    return sessions
+        user_scheduled = [
+            {
+                "id": j.get("id"),
+                "name": j.get("session_name") or f"Scheduled ({j.get('group_name', 'Group')})",
+                "type": j.get("type", "validated"),
+                "created_by": j.get("created_by", uname_l),
+                "created_at": j.get("scheduled_time_str", ""),
+                "sender_email": (j.get("sender_ids") or ["default"])[0],
+                "group_id": j.get("group_id"),
+                "group_name": j.get("group_name"),
+                "total_recipients": len(j.get("recipients") or []),
+                "sent_count": 0,
+                "failed_count": 0,
+                "status": "scheduled",
+            }
+            for j in get_scheduled_jobs()
+            if j.get("status") == "scheduled" and (j.get("created_by") or "admin").strip().lower() == uname_l
+        ]
+        sessions = user_scheduled + sessions
+    summary_rows = []
+    for s in sessions:
+        row = {k: v for k, v in s.items() if k != "details"}
+        rec_emails = []
+        seen_e = set()
+        for d in (s.get("details") or []):
+            em = (d.get("recipient") or "").strip().lower()
+            if em and em not in seen_e:
+                seen_e.add(em)
+                rec_emails.append(em)
+        row["recipient_emails"] = rec_emails
+        summary_rows.append(row)
+    return summary_rows
 
 @app.get("/api/dashboard/sessions/{session_id}")
 def view_session_detail(session_id: str, auth: bool = Depends(verify_admin)):
@@ -931,10 +1346,77 @@ def schedule_send_job(req: ScheduleSendRequest, authorization: Optional[str] = H
         "scheduled_time_str": req.scheduled_time,
         "timezone": req.timezone,
         "target_timestamp": ts,
+        "attachments": req.attachments,
         "is_follow_up": req.is_follow_up or False,
         "follow_up_to": req.follow_up_to
     })
     return {"success": True, "job": job}
+
+
+def _cleanup_old_attachments(max_age_days: int = 7):
+    att_dir = Path(tempfile.gettempdir()) / "massmailsender_attachments"
+    if not att_dir.exists():
+        return
+    cutoff = datetime.now().timestamp() - (max_age_days * 86400)
+    for item in att_dir.iterdir():
+        try:
+            if item.is_file() and item.stat().st_mtime < cutoff:
+                item.unlink()
+        except Exception:
+            pass
+
+
+@app.post("/api/attachments/upload")
+async def upload_attachments(files: list[UploadFile] = File(...), auth: bool = Depends(verify_admin)):
+    _cleanup_old_attachments()
+    att_dir = Path(tempfile.gettempdir()) / "massmailsender_attachments"
+    att_dir.mkdir(parents=True, exist_ok=True)
+    uploaded = []
+    for f in files:
+        orig_name = Path(f.filename or "attachment").name
+        ext = Path(orig_name).suffix
+        stored_name = f"{uuid.uuid4().hex}{ext}"
+        dest = att_dir / stored_name
+        content = await f.read()
+        dest.write_bytes(content)
+        uploaded.append({
+            "filename": orig_name,
+            "stored_name": stored_name,
+            "content_type": f.content_type or "application/octet-stream",
+            "size": len(content),
+        })
+    return {"success": True, "files": uploaded}
+
+
+@app.delete("/api/attachments/{stored_name}")
+def delete_attachment_file(stored_name: str, auth: bool = Depends(verify_admin)):
+    safe_name = Path(stored_name).name
+    if not safe_name or safe_name != stored_name:
+        raise HTTPException(status_code=400, detail="Invalid attachment name.")
+    target = Path(tempfile.gettempdir()) / "massmailsender_attachments" / safe_name
+    if target.exists() and target.is_file():
+        target.unlink()
+    return {"success": True}
+
+
+@app.get("/api/replies")
+def get_email_replies(limit: int = 15, sender_id: Optional[str] = None, email: Optional[str] = None, refresh: bool = False, auth: bool = Depends(verify_admin)):
+    return fetch_inbox_replies(limit_per_sender=limit, sender_id=sender_id, email_filter=email, force_refresh=refresh)
+
+
+@app.post("/api/replies/send")
+def send_email_reply(req: ReplySendRequest, auth: bool = Depends(verify_admin)):
+    ok, msg = send_reply_email(
+        sender_id=req.sender_id,
+        to_email=req.to_email,
+        subject=req.subject,
+        body=req.body,
+        in_reply_to=req.in_reply_to or "",
+        password_override=req.password or "",
+    )
+    if not ok:
+        raise HTTPException(status_code=400, detail=msg)
+    return {"success": True, "message": msg}
 
 @app.delete("/api/scheduled-jobs/{job_id}")
 def cancel_job(job_id: str, auth: bool = Depends(verify_admin)):
@@ -1072,17 +1554,127 @@ def create_follow_up(req: FollowUpRequest, auth: bool = Depends(verify_admin)):
 # --------------------------------------------------
 @app.on_event("startup")
 def startup_event():
+    # Recover any stale in_progress sessions left over from a previous server restart
+    try:
+        for ses in get_sessions():
+            if ses.get("status") == "in_progress" and ses.get("id") not in ACTIVE_TASKS:
+                update_session(ses["id"], {"status": "interrupted"})
+    except Exception:
+        pass
     start_scheduler()
-    ngrok_manager.auto_start_if_configured(8080)
+    ngrok_manager.auto_start_if_configured(int(os.environ.get("PORT", 5000)))
     st = mongo_store.get_mongo_status()
     if st["connected"]:
         print(f"[MONGO] Connected to MongoDB Atlas database '{st['database']}'.")
+        import threading
+        def _prewarm():
+            try:
+                get_users()
+                get_senders()
+                get_groups()
+            except Exception:
+                pass
+        threading.Thread(target=_prewarm, daemon=True).start()
     else:
-        print(f"[MONGO] Using local JSON fallback (MongoDB Atlas unavailable: {st['error']}).")
+        err_msg = str(st.get("error") or "")
+        if "TLSV1_ALERT_INTERNAL_ERROR" in err_msg:
+            print("[MONGO] Using local JSON fallback (MongoDB Atlas rejected TLS handshake — add your current IP to Atlas Network Access).")
+        else:
+            print(f"[MONGO] Using local JSON fallback (MongoDB Atlas unavailable: {err_msg[:200]}).")
 
 @app.get("/api/mongo/status")
 def mongo_status(auth: bool = Depends(verify_admin)):
-    return mongo_store.get_mongo_status()
+    return mongo_store.get_mongo_status(force_retry=True)
+
+
+_KNOWN_MONGO_COLLECTIONS = (
+    "auth_tokens", "bounced_emails", "campaigns", "crm_leads", "daily_counts",
+    "drafts", "email_templates", "groups", "invalid_emails", "scheduled_jobs",
+    "senders", "sent_logs", "sessions", "tracking_events", "unsubscribed_emails",
+    "users", "validated_emails",
+)
+_KNOWN_MONGO_COLLECTION_SET = frozenset(_KNOWN_MONGO_COLLECTIONS)
+
+
+@app.get("/api/mongo/collections")
+def mongo_collections_stats(auth: bool = Depends(verify_admin)):
+    """Return per-collection storage, data size, document count, and index stats from MongoDB Atlas."""
+    db = mongo_store.get_db()
+    if db is None:
+        return {"connected": False, "collections": [{"name": n, "storage_size": 0, "data_size": 0, "documents": 0, "avg_obj_size": 0, "indexes": 0, "total_index_size": 0} for n in sorted(_KNOWN_MONGO_COLLECTIONS)]}
+    try:
+        existing_names = set(db.list_collection_names())
+        names = sorted(existing_names | _KNOWN_MONGO_COLLECTION_SET)
+        rows = []
+        for name in names:
+            if name not in existing_names:
+                rows.append({
+                    "name": name,
+                    "storage_size": 0,
+                    "data_size": 0,
+                    "documents": 0,
+                    "avg_obj_size": 0,
+                    "indexes": 0,
+                    "total_index_size": 0,
+                })
+                continue
+            try:
+                stats = db.command("collStats", name)
+                rows.append({
+                    "name": name,
+                    "storage_size": int(stats.get("storageSize", 0) or 0),
+                    "data_size": int(stats.get("size", 0) or 0),
+                    "documents": int(stats.get("count", 0) or 0),
+                    "avg_obj_size": int(stats.get("avgObjSize", 0) or 0),
+                    "indexes": int(stats.get("nindexes", 0) or 0),
+                    "total_index_size": int(stats.get("totalIndexSize", 0) or 0),
+                })
+            except Exception:
+                cnt = db[name].estimated_document_count()
+                rows.append({
+                    "name": name,
+                    "storage_size": 0,
+                    "data_size": 0,
+                    "documents": int(cnt or 0),
+                    "avg_obj_size": 0,
+                    "indexes": 1 if cnt else 0,
+                    "total_index_size": 0,
+                })
+        return {"connected": True, "collections": rows}
+    except Exception:
+        return {"connected": False, "collections": []}
+
+
+@app.get("/api/mongo/collections/{collection_name}")
+def mongo_collection_documents(collection_name: str, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
+    """Return documents inside a MongoDB collection (scoped to current user unless Admin), with secrets redacted."""
+    db = mongo_store.get_db()
+    if db is None:
+        raise HTTPException(status_code=503, detail="MongoDB Atlas is not connected.")
+    if collection_name.startswith("system.") or (
+        collection_name not in _KNOWN_MONGO_COLLECTION_SET and collection_name not in set(db.list_collection_names())
+    ):
+        raise HTTPException(status_code=404, detail="Collection not found.")
+
+    query = {}
+    if not _is_admin_auth(authorization) and collection_name == "users":
+        uname_l = _get_username_from_auth(authorization).strip().lower()
+        query = {"username": {"$regex": f"^{re.escape(uname_l)}$", "$options": "i"}}
+
+    col = db[collection_name]
+    total = col.count_documents(query)
+    raw_docs = list(col.find(query).sort("_id", -1).limit(100))
+    secret_keys = {"password", "password_hash", "app_password", "smtp_password", "token", "secret"}
+
+    def _redact(obj):
+        if isinstance(obj, dict):
+            return {k: ("••••••••" if str(k).lower() in secret_keys else _redact(v)) for k, v in obj.items()}
+        if isinstance(obj, list):
+            return [_redact(x) for x in obj]
+        return obj
+
+    clean_docs = json.loads(json.dumps([_redact(d) for d in raw_docs], default=str))
+    return {"connected": True, "collection": collection_name, "total": total, "documents": clean_docs}
 
 class ValidateCommitRequest(BaseModel):
     group_id: Optional[str] = None
@@ -1093,7 +1685,7 @@ class ValidateCommitRequest(BaseModel):
     invalid_emails: list[dict] = []
 
 @app.post("/api/validate/commit")
-def commit_validation_results(req: ValidateCommitRequest, auth: bool = Depends(verify_admin)):
+def commit_validation_results(req: ValidateCommitRequest, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
     """
     Save validated emails in DB + a separate Validated Contact Group,
     remove invalid emails from source group, and record invalid emails in Master Dashboard.
@@ -1103,8 +1695,9 @@ def commit_validation_results(req: ValidateCommitRequest, auth: bool = Depends(v
     invalid_set = {(i.get("email") or "").strip().lower() for i in req.invalid_emails if i.get("email")}
 
     # 1. Save validated emails in DB
+    owner = _get_username_from_auth(authorization)
     if req.valid_emails:
-        record_validated_emails(req.valid_emails, source=source_label)
+        record_validated_emails(req.valid_emails, source=source_label, created_by=owner)
 
     # 2. Save validated contacts into a separate group
     valid_contacts = [
@@ -1113,7 +1706,7 @@ def commit_validation_results(req: ValidateCommitRequest, auth: bool = Depends(v
     ]
     if not valid_contacts and valid_set:
         valid_contacts = [{"email": em} for em in sorted(valid_set)]
-    validated_group = upsert_validated_group(source_label, valid_contacts) if valid_contacts else None
+    validated_group = upsert_validated_group(source_label, valid_contacts, created_by=owner) if valid_contacts else None
 
     # 3. Remove invalid & bounced emails from source group
     if req.group_id and invalid_set:
@@ -1127,11 +1720,16 @@ def commit_validation_results(req: ValidateCommitRequest, auth: bool = Depends(v
     }
 
 @app.get("/api/master/suppression")
-def get_master_suppression(auth: bool = Depends(verify_master_admin)):
-    """Return all invalid, bounced, and validated emails for the Master Dashboard."""
+def get_master_suppression(authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
+    """Return invalid, bounced, and validated emails (all for Admin, own records for regular Users)."""
     invalid_list = list(get_invalid_emails().values())
     bounced_list = list(get_bounced_emails().values())
     validated_list = list(get_validated_emails().values())
+    if not _is_admin_auth(authorization):
+        uname_l = _get_username_from_auth(authorization).strip().lower()
+        invalid_list = [x for x in invalid_list if (x.get("created_by") or "admin").strip().lower() == uname_l]
+        bounced_list = [x for x in bounced_list if (x.get("created_by") or "admin").strip().lower() == uname_l]
+        validated_list = [x for x in validated_list if (x.get("created_by") or "admin").strip().lower() == uname_l]
     return {
         "invalid_emails": sorted(invalid_list, key=lambda x: x.get("recorded_at", ""), reverse=True),
         "bounced_emails": sorted(bounced_list, key=lambda x: x.get("bounced_at", ""), reverse=True),
@@ -1139,20 +1737,49 @@ def get_master_suppression(auth: bool = Depends(verify_master_admin)):
         "validated_count": len(validated_list)
     }
 
+class MasterEmailUpsertRequest(BaseModel):
+    email: str
+    reason: Optional[str] = ""
+    source: Optional[str] = "Manual Entry"
+    original_email: Optional[str] = None
+
+
+@app.post("/api/master/emails/{category}")
+def save_master_email_entry(category: str, req: MasterEmailUpsertRequest, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
+    """Create or update a single validated or removed/invalid email record."""
+    if category not in ("invalid", "validated"):
+        raise HTTPException(status_code=400, detail="Category must be 'validated' or 'invalid'.")
+    owner = _get_username_from_auth(authorization)
+    try:
+        entry = upsert_master_email(
+            category,
+            req.email,
+            reason=req.reason or "",
+            source=req.source or "Manual Entry",
+            owner=owner,
+            original_email=req.original_email,
+        )
+        return {"success": True, "category": category, "entry": entry}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 @app.delete("/api/master/emails/{category}")
-def clear_master_emails(category: str, auth: bool = Depends(verify_master_admin)):
-    """Clear all emails in a Master Dashboard category (invalid, bounced, validated)."""
+def clear_master_emails(category: str, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
+    """Clear emails in a category (all for Admin, own records for regular Users)."""
     if category not in ("invalid", "bounced", "validated"):
         raise HTTPException(status_code=400, detail="Invalid category.")
-    delete_master_email(category, None)
+    owner = None if _is_admin_auth(authorization) else _get_username_from_auth(authorization)
+    delete_master_email(category, None, owner=owner)
     return {"success": True, "category": category}
 
 @app.delete("/api/master/emails/{category}/{email:path}")
-def remove_single_master_email(category: str, email: str, auth: bool = Depends(verify_master_admin)):
-    """Delete a single email from a Master Dashboard category (invalid, bounced, validated)."""
+def remove_single_master_email(category: str, email: str, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
+    """Delete a single email from a category (respecting user ownership for non-Admin)."""
     if category not in ("invalid", "bounced", "validated"):
         raise HTTPException(status_code=400, detail="Invalid category.")
-    removed = delete_master_email(category, email)
+    owner = None if _is_admin_auth(authorization) else _get_username_from_auth(authorization)
+    removed = delete_master_email(category, email, owner=owner)
     if not removed:
         raise HTTPException(status_code=404, detail="Email not found.")
     return {"success": True, "category": category, "email": email}
@@ -1221,6 +1848,7 @@ def get_user_details(user_id: str, auth: bool = Depends(verify_master_admin)):
             "type": s.get("type", "direct"),
             "sender_email": s.get("sender_email", ""),
             "group_name": s.get("group_name"),
+            "subject": s.get("subject", ""),
             "total_recipients": s.get("total_recipients", 0),
             "sent_count": s.get("sent_count", 0),
             "failed_count": s.get("failed_count", 0),
@@ -1235,6 +1863,7 @@ def get_user_details(user_id: str, auth: bool = Depends(verify_master_admin)):
             "id": j.get("id"),
             "session_name": j.get("session_name") or j.get("group_name") or "Scheduled Campaign",
             "group_name": j.get("group_name", ""),
+            "subject": j.get("subject", ""),
             "scheduled_time_str": j.get("scheduled_time_str", ""),
             "timezone": j.get("timezone", "UTC"),
             "recipients_count": len(j.get("recipients") or []),
@@ -1263,6 +1892,95 @@ def get_user_details(user_id: str, auth: bool = Depends(verify_master_admin)):
         "scheduled_jobs": user_jobs,
     }
 
+
+@app.post("/api/users/{user_id}/campaigns")
+def admin_create_user_campaign(user_id: str, req: UserCampaignRequest, auth: bool = Depends(verify_master_admin)):
+    users = get_users()
+    target = next((u for u in users if u["id"] == user_id), None)
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    session_id = f"SES-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:4]}"
+    session = create_session({
+        "id": session_id,
+        "name": (req.name or "").strip() or "New Campaign",
+        "type": "direct",
+        "created_by": target["username"],
+        "sender_email": (req.sender_email or "").strip() or "default",
+        "group_name": (req.group_name or "").strip() or None,
+        "subject": (req.subject or "").strip(),
+        "total_recipients": max(0, int(req.total_recipients or 0)),
+        "valid_count": max(0, int(req.total_recipients or 0)),
+        "invalid_count": 0,
+        "status": (req.status or "in_progress").strip().lower(),
+        "sent_count": 0,
+        "failed_count": 0,
+        "details": []
+    })
+    return {"success": True, "campaign": session}
+
+
+@app.put("/api/users/{user_id}/campaigns/{kind}/{item_id}")
+def admin_update_user_campaign(user_id: str, kind: str, item_id: str, req: UserCampaignRequest, auth: bool = Depends(verify_master_admin)):
+    users = get_users()
+    target = next((u for u in users if u["id"] == user_id), None)
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    if kind == "session":
+        existing = get_session(item_id)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Campaign session not found.")
+        updated = update_session(item_id, {
+            "name": (req.name or "").strip() or existing.get("name"),
+            "sender_email": (req.sender_email or "").strip(),
+            "group_name": (req.group_name or "").strip() or None,
+            "subject": (req.subject or "").strip(),
+            "status": (req.status or existing.get("status", "completed")).strip().lower(),
+            "total_recipients": max(0, int(req.total_recipients if req.total_recipients is not None else existing.get("total_recipients", 0))),
+        })
+        return {"success": True, "campaign": updated}
+    elif kind == "job":
+        jobs = get_scheduled_jobs()
+        existing = next((j for j in jobs if j.get("id") == item_id), None)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Scheduled campaign not found.")
+        updates = {
+            "session_name": (req.name or "").strip() or existing.get("session_name"),
+            "group_name": (req.group_name or "").strip(),
+            "subject": (req.subject or "").strip(),
+            "status": (req.status or existing.get("status", "scheduled")).strip().lower(),
+        }
+        if req.scheduled_time_str:
+            updates["scheduled_time_str"] = req.scheduled_time_str.strip()
+        updated = update_scheduled_job(item_id, updates)
+        return {"success": True, "campaign": updated}
+    else:
+        raise HTTPException(status_code=400, detail="Invalid campaign kind.")
+
+
+@app.delete("/api/users/{user_id}/campaigns/{kind}/{item_id}")
+def admin_delete_user_campaign(user_id: str, kind: str, item_id: str, auth: bool = Depends(verify_master_admin)):
+    users = get_users()
+    target = next((u for u in users if u["id"] == user_id), None)
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    if kind == "session":
+        ok = delete_session(item_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Campaign session not found.")
+        return {"success": True}
+    elif kind == "job":
+        jobs = get_scheduled_jobs()
+        new_jobs = [j for j in jobs if j.get("id") != item_id]
+        if len(new_jobs) == len(jobs):
+            raise HTTPException(status_code=404, detail="Scheduled campaign not found.")
+        save_scheduled_jobs(new_jobs)
+        return {"success": True}
+    else:
+        raise HTTPException(status_code=400, detail="Invalid campaign kind.")
+
 @app.put("/api/users/{user_id}")
 def update_user_endpoint(user_id: str, req: UserUpdateRequest, auth: bool = Depends(verify_master_admin)):
     try:
@@ -1285,8 +2003,8 @@ def delete_user_endpoint(user_id: str, auth: bool = Depends(verify_master_admin)
         raise HTTPException(status_code=400, detail=str(e))
 
 @app.get("/api/master/overview")
-def get_master_overview(auth: bool = Depends(verify_master_admin)):
-    """Return every single piece of project information for the Master Dashboard."""
+def get_master_overview(authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
+    """Return project overview metrics (all data for Admin, user-scoped activity for regular Users)."""
     sessions = get_sessions()
     senders = get_senders()
     groups = get_groups()
@@ -1294,6 +2012,15 @@ def get_master_overview(auth: bool = Depends(verify_master_admin)):
     invalid_list = sorted(list(get_invalid_emails().values()), key=lambda x: x.get("recorded_at", ""), reverse=True)
     bounced_list = sorted(list(get_bounced_emails().values()), key=lambda x: x.get("bounced_at", ""), reverse=True)
     validated_list = sorted(list(get_validated_emails().values()), key=lambda x: x.get("validated_at", ""), reverse=True)
+
+    if not _is_admin_auth(authorization):
+        uname_l = _get_username_from_auth(authorization).strip().lower()
+        sessions = [s for s in sessions if (s.get("created_by") or "admin").strip().lower() == uname_l]
+        groups = [g for g in groups if (g.get("created_by") or "admin").strip().lower() == uname_l]
+        jobs = [j for j in jobs if (j.get("created_by") or "admin").strip().lower() == uname_l]
+        invalid_list = [x for x in invalid_list if (x.get("created_by") or "admin").strip().lower() == uname_l]
+        bounced_list = [x for x in bounced_list if (x.get("created_by") or "admin").strip().lower() == uname_l]
+        validated_list = [x for x in validated_list if (x.get("created_by") or "admin").strip().lower() == uname_l]
 
     total_sent = sum(s.get("sent_count", 0) for s in sessions)
     total_failed = sum(s.get("failed_count", 0) for s in sessions)
@@ -1340,12 +2067,182 @@ def get_master_overview(auth: bool = Depends(verify_master_admin)):
             }
             for g in groups
         ],
-        "sessions": sessions[:50],
+        "sessions": [{k: v for k, v in s.items() if k != "details"} for s in sessions[:50]],
         "scheduled_jobs": jobs[:50],
         "invalid_emails": invalid_list,
         "bounced_emails": bounced_list,
         "validated_emails": validated_list
     }
+
+
+@app.get("/api/crm/leads")
+def get_admin_crm_leads(authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
+    """Aggregate all project prospects, dispatch activity, validated & bounced data for the CRM pipeline."""
+    groups = get_groups()
+    sessions = get_sessions()
+    crm_leads = get_crm_leads()
+    validated_list = list(get_validated_emails().values())
+    bounced_list = list(get_bounced_emails().values())
+    senders = get_senders()
+    owner = _get_username_from_auth(authorization)
+    uname_l = owner.strip().lower()
+    if not _is_admin_auth(authorization):
+        groups = [g for g in groups if (g.get("created_by") or "admin").strip().lower() == uname_l]
+        sessions = [s for s in sessions if (s.get("created_by") or "admin").strip().lower() == uname_l]
+        crm_leads = [l for l in crm_leads if (l.get("created_by") or "admin").strip().lower() == uname_l]
+        validated_list = [x for x in validated_list if (x.get("created_by") or "admin").strip().lower() == uname_l]
+        bounced_list = [x for x in bounced_list if (x.get("created_by") or "admin").strip().lower() == uname_l]
+        senders = [s for s in senders if (s.get("created_by") or "admin").strip().lower() in (uname_l, "admin", "")]
+
+    saved_map = {(l.get("email") or "").strip().lower(): l for l in crm_leads if l.get("email")}
+    validated_set = {(x.get("email") or "").strip().lower() for x in validated_list if x.get("email")}
+    bounced_set = {(x.get("email") or "").strip().lower() for x in bounced_list if x.get("email")}
+
+    sent_stats: dict[str, dict] = {}
+    session_recipients: dict[str, dict] = {}
+    for s in sessions:
+        s_gname = s.get("group_name") or s.get("name") or ""
+        for d in (s.get("details") or []):
+            em = (d.get("recipient") or "").strip().lower()
+            if not em or "@" not in em:
+                continue
+            session_recipients.setdefault(em, {"group_name": s_gname, "created_at": s.get("created_at", "")})
+            if d.get("status") == "sent":
+                st = sent_stats.setdefault(em, {"count": 0, "last_at": ""})
+                st["count"] += 1
+                ts = d.get("timestamp") or s.get("created_at") or ""
+                if ts > st["last_at"]:
+                    st["last_at"] = ts
+
+    def _build_lead(em: str, name: str, company: str, job_title: str, gname: str, created_at: str, saved: dict, fallback_stage: str = "") -> dict:
+        s_info = sent_stats.get(em, {"count": 0, "last_at": ""})
+        default_stage = fallback_stage or ("Contacted" if s_info["count"] > 0 else "New")
+        is_val = em in validated_set
+        is_bnc = em in bounced_set
+        return {
+            "email": em,
+            "name": saved.get("name") or name or "",
+            "company": saved.get("company") or company or "",
+            "job_title": saved.get("job_title") or job_title or "",
+            "phone": saved.get("phone") or "",
+            "linkedin": saved.get("linkedin") or "",
+            "tags": saved.get("tags") or "",
+            "warmth": saved.get("warmth") or ("Hot" if saved.get("stage") in ("Replied", "Qualified", "Won") else ("Cold" if is_bnc else "Warm")),
+            "deal_value": saved.get("deal_value") or "",
+            "next_follow_up": saved.get("next_follow_up") or "",
+            "group_name": gname or saved.get("group_name") or "",
+            "stage": saved.get("stage") or default_stage,
+            "notes": saved.get("notes") or "",
+            "sent_count": s_info["count"],
+            "last_sent_at": s_info["last_at"],
+            "is_validated": is_val,
+            "is_bounced": is_bnc,
+            "updated_at": saved.get("updated_at") or created_at or "",
+        }
+
+    leads_by_email: dict[str, dict] = {}
+    for g in groups:
+        gname = g.get("name", "")
+        for c in (g.get("contacts") or []):
+            em = (c.get("email") or "").strip().lower()
+            if not em or "@" not in em or em in leads_by_email:
+                continue
+            full_name = " ".join(p for p in [c.get("first_name", ""), c.get("last_name", "")] if p).strip()
+            leads_by_email[em] = _build_lead(em, full_name, c.get("company_name", ""), c.get("job_title", ""), gname, g.get("created_at", ""), saved_map.get(em, {}))
+
+    for em, info in session_recipients.items():
+        if em not in leads_by_email:
+            leads_by_email[em] = _build_lead(em, "", "", "", info.get("group_name", ""), info.get("created_at", ""), saved_map.get(em, {}))
+
+    for v in validated_list:
+        em = (v.get("email") or "").strip().lower()
+        if em and "@" in em and em not in leads_by_email:
+            leads_by_email[em] = _build_lead(em, "", "", "", v.get("group_name", "") or "Validated", v.get("validated_at", ""), saved_map.get(em, {}))
+
+    for b in bounced_list:
+        em = (b.get("email") or "").strip().lower()
+        if em and "@" in em and em not in leads_by_email:
+            leads_by_email[em] = _build_lead(em, "", "", "", b.get("group_name", "") or "Bounced", b.get("bounced_at", ""), saved_map.get(em, {}), fallback_stage="Lost")
+
+    for em, saved in saved_map.items():
+        if em not in leads_by_email:
+            leads_by_email[em] = _build_lead(em, "", "", "", "Manual", "", saved)
+
+    leads_list = list(leads_by_email.values())
+    stage_counts = {"New": 0, "Contacted": 0, "Replied": 0, "Qualified": 0, "Won": 0, "Lost": 0, "Validated": len(validated_set), "Bounced": len(bounced_set)}
+    for l in leads_list:
+        st = l.get("stage") or "New"
+        if st in stage_counts:
+            stage_counts[st] += 1
+
+    project_info = {
+        "campaigns_count": len(sessions),
+        "groups_count": len(groups),
+        "senders_count": len(senders),
+        "total_sent": sum(int(s.get("sent_count", 0) or 0) for s in sessions),
+    }
+
+    return {"leads": leads_list, "summary": stage_counts, "project_info": project_info, "total": len(leads_list)}
+
+
+@app.post("/api/crm/leads")
+def create_admin_crm_lead(req: CrmLeadCreateRequest, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
+    try:
+        lead = upsert_crm_lead(req.email, req.dict(exclude={"email"}), created_by=_get_username_from_auth(authorization))
+        return {"success": True, "lead": lead}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/crm/leads/bulk")
+def bulk_admin_crm_leads(req: CrmBulkActionRequest, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
+    emails = [(e or "").strip().lower() for e in (req.emails or []) if e and "@" in e]
+    if not emails:
+        raise HTTPException(status_code=400, detail="Select at least one prospect.")
+    owner = _get_username_from_auth(authorization)
+    if req.action == "delete":
+        removed = delete_crm_leads(emails, owner=None if _is_admin_auth(authorization) else owner)
+        return {"success": True, "removed": removed}
+    elif req.action == "stage":
+        for em in emails:
+            upsert_crm_lead(em, {"stage": req.value or "New"}, created_by=owner)
+        return {"success": True, "updated": len(emails)}
+    elif req.action == "tag":
+        for em in emails:
+            upsert_crm_lead(em, {"tags": req.value or ""}, created_by=owner)
+        return {"success": True, "updated": len(emails)}
+    raise HTTPException(status_code=400, detail="Invalid bulk action.")
+
+
+@app.get("/api/crm/leads/{email:path}/timeline")
+def get_crm_lead_timeline(email: str, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
+    target = (email or "").strip().lower()
+    sessions = get_sessions()
+    if not _is_admin_auth(authorization):
+        uname_l = _get_username_from_auth(authorization).strip().lower()
+        sessions = [s for s in sessions if (s.get("created_by") or "admin").strip().lower() == uname_l]
+    events = []
+    for s in sessions:
+        for d in (s.get("details") or []):
+            if (d.get("recipient") or "").strip().lower() == target:
+                events.append({
+                    "type": "email",
+                    "status": (d.get("status") or "sent").upper(),
+                    "title": f"Campaign: {s.get('name') or s.get('id')}",
+                    "detail": f"From {d.get('sender') or s.get('sender_email', '-')} — {d.get('details', '')}",
+                    "timestamp": d.get("timestamp") or s.get("created_at") or "",
+                })
+    events.sort(key=lambda x: x.get("timestamp", ""), reverse=True)
+    return {"email": target, "events": events}
+
+
+@app.put("/api/crm/leads/{email:path}")
+def update_admin_crm_lead(email: str, req: CrmLeadUpdateRequest, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
+    try:
+        updated = upsert_crm_lead(email, req.dict(exclude_unset=True), created_by=_get_username_from_auth(authorization))
+        return {"success": True, "lead": updated}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 @app.get("/api/ngrok/status")
 def get_ngrok_status(auth: bool = Depends(verify_admin)):
@@ -1354,7 +2251,7 @@ def get_ngrok_status(auth: bool = Depends(verify_admin)):
 @app.post("/api/ngrok/start")
 def start_ngrok_tunnel(req: NgrokStartRequest, auth: bool = Depends(verify_admin)):
     result = ngrok_manager.start_tunnel(
-        port=req.port or 8080,
+        port=req.port or int(os.environ.get("PORT", 5000)),
         authtoken=req.authtoken,
         domain=req.domain
     )
@@ -1381,15 +2278,202 @@ def update_ngrok_config(req: NgrokConfigRequest, auth: bool = Depends(verify_adm
     ngrok_manager.save_config(cfg)
     return {"success": True, "config": cfg}
 
+# --------------------------------------------------
+# CAMPAIGNS SYNC (MongoDB)
+# --------------------------------------------------
+class CampaignUpsertRequest(BaseModel):
+    id: Optional[str] = None
+    name: Optional[str] = "Untitled Campaign"
+    subject: Optional[str] = ""
+    body: Optional[str] = ""
+    group_id: Optional[str] = ""
+    sender_ids: Optional[list[str]] = None
+    isActive: Optional[bool] = True
+    track_opens: Optional[bool] = False
+    track_clicks: Optional[bool] = False
+    followup_steps: Optional[list[dict]] = None
+
+
+@app.get("/api/campaigns")
+def list_campaigns(authorization: Optional[str] = Header(None), auth: bool = Depends(verify_user)):
+    items = get_campaigns()
+    if not _is_admin_auth(authorization):
+        uname_l = _get_username_from_auth(authorization).strip().lower()
+        items = [c for c in items if (c.get("created_by") or "admin").strip().lower() == uname_l]
+    return items
+
+
+@app.post("/api/campaigns")
+def create_or_update_campaign(req: CampaignUpsertRequest, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_user)):
+    try:
+        item = upsert_campaign(req.dict(exclude_unset=True), created_by=_get_username_from_auth(authorization))
+        return {"success": True, "campaign": item}
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+
+
+@app.put("/api/campaigns/{campaign_id}")
+def update_existing_campaign(campaign_id: str, req: CampaignUpsertRequest, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_user)):
+    payload = req.dict(exclude_unset=True)
+    payload["id"] = campaign_id
+    try:
+        item = upsert_campaign(payload, created_by=_get_username_from_auth(authorization))
+        return {"success": True, "campaign": item}
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+
+
+@app.delete("/api/campaigns/{campaign_id}")
+def remove_campaign(campaign_id: str, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_user)):
+    owner = None if _is_admin_auth(authorization) else _get_username_from_auth(authorization)
+    if not delete_campaign(campaign_id, owner=owner):
+        raise HTTPException(status_code=404, detail="Campaign not found.")
+    return {"success": True}
+
+
+# --------------------------------------------------
+# SAVED EMAIL TEMPLATES LIBRARY
+# --------------------------------------------------
+class TemplateUpsertRequest(BaseModel):
+    id: Optional[str] = None
+    name: str
+    subject: str = ""
+    body: str = ""
+    category: Optional[str] = "Outreach"
+
+
+@app.get("/api/templates")
+def list_templates(authorization: Optional[str] = Header(None), auth: bool = Depends(verify_user)):
+    items = get_email_templates()
+    if not _is_admin_auth(authorization):
+        uname_l = _get_username_from_auth(authorization).strip().lower()
+        items = [t for t in items if (t.get("created_by") or "admin").strip().lower() in (uname_l, "admin")]
+    return items
+
+
+@app.post("/api/templates")
+def save_template(req: TemplateUpsertRequest, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_user)):
+    if not req.name.strip():
+        raise HTTPException(status_code=400, detail="Template name is required.")
+    try:
+        item = upsert_email_template(req.dict(exclude_unset=True), created_by=_get_username_from_auth(authorization))
+        return {"success": True, "template": item}
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+
+
+@app.delete("/api/templates/{tpl_id}")
+def remove_template(tpl_id: str, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_user)):
+    owner = None if _is_admin_auth(authorization) else _get_username_from_auth(authorization)
+    if not delete_email_template(tpl_id, owner=owner):
+        raise HTTPException(status_code=404, detail="Template not found.")
+    return {"success": True}
+
+
+# --------------------------------------------------
+# UNSUBSCRIBE LINK & SUPPRESSION LIST
+# --------------------------------------------------
+@app.get("/unsubscribe", response_class=HTMLResponse)
+@app.post("/unsubscribe", response_class=HTMLResponse)
+def public_unsubscribe(e: str = "", sig: str = "", cid: str = ""):
+    email_addr = verify_unsubscribe_token(e, sig)
+    if not email_addr:
+        return HTMLResponse(
+            "<html><body style='font-family:sans-serif;padding:40px;text-align:center;'>"
+            "<h2>Invalid or expired unsubscribe link</h2>"
+            "<p>Please contact the sender directly to opt out.</p></body></html>",
+            status_code=400,
+        )
+    add_unsubscribed_email(email_addr, reason="Clicked unsubscribe link", campaign_id=cid)
+    return HTMLResponse(
+        f"<html><body style='font-family:sans-serif;padding:48px;text-align:center;background:#f8fafc;color:#0f172a;'>"
+        f"<div style='max-width:460px;margin:auto;background:#fff;padding:32px;border-radius:16px;border:1px solid #e2e8f0;'>"
+        f"<h2 style='margin:0 0 8px;color:#1b82e2;'>You have been unsubscribed</h2>"
+        f"<p style='font-size:14px;color:#475569;'><b>{email_addr}</b> will no longer receive campaign emails from us.</p>"
+        f"</div></body></html>"
+    )
+
+
+@app.get("/api/unsubscribed")
+def list_unsubscribed(auth: bool = Depends(verify_user)):
+    items = list(get_unsubscribed_emails().values())
+    return sorted(items, key=lambda x: x.get("unsubscribed_at", ""), reverse=True)
+
+
+# --------------------------------------------------
+# OPEN & CLICK TRACKING
+# --------------------------------------------------
+_TRANSPARENT_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+)
+
+
+def _decode_tracking_meta(tracking_id: str) -> dict:
+    parts = (tracking_id or "").split("__")
+    session_id = parts[0] if parts else ""
+    email_addr = ""
+    if len(parts) >= 3 and parts[2]:
+        try:
+            pad = "=" * (-len(parts[2]) % 4)
+            email_addr = base64.urlsafe_b64decode((parts[2] + pad).encode("ascii")).decode("utf-8").strip().lower()
+        except Exception:
+            email_addr = ""
+    sess = get_session(session_id) if session_id else None
+    return {
+        "campaign_id": session_id,
+        "email": email_addr,
+        "created_by": (sess.get("created_by") if sess else "Admin") or "Admin",
+    }
+
+
+@app.get("/api/track/open/{tracking_id}.png")
+def track_email_open(tracking_id: str):
+    try:
+        record_tracking_event("open", tracking_id, _decode_tracking_meta(tracking_id))
+    except Exception:
+        pass
+    return Response(content=_TRANSPARENT_PNG, media_type="image/png", headers={"Cache-Control": "no-store, no-cache"})
+
+
+@app.get("/api/track/click/{tracking_id}")
+def track_email_click(tracking_id: str, url: str = ""):
+    try:
+        meta = _decode_tracking_meta(tracking_id)
+        meta["url"] = url
+        record_tracking_event("click", tracking_id, meta)
+    except Exception:
+        pass
+    target = url.strip() if url and url.strip().lower().startswith(("http://", "https://")) else "/"
+    return RedirectResponse(url=target, status_code=302)
+
+
+@app.get("/api/tracking/stats")
+def get_tracking_stats(authorization: Optional[str] = Header(None), auth: bool = Depends(verify_user)):
+    events = get_tracking_events()
+    if not _is_admin_auth(authorization):
+        uname_l = _get_username_from_auth(authorization).strip().lower()
+        events = [e for e in events if (e.get("created_by") or "admin").strip().lower() == uname_l]
+    opens = [e for e in events if e.get("event_type") == "open"]
+    clicks = [e for e in events if e.get("event_type") == "click"]
+    return {
+        "opens": len(opens),
+        "clicks": len(clicks),
+        "unique_open_emails": len({e.get("email") for e in opens if e.get("email")}),
+        "unique_click_emails": len({e.get("email") for e in clicks if e.get("email")}),
+        "recent": events[:50],
+    }
+
+
 if __name__ == "__main__":
     import argparse
     import uvicorn
-    default_port = int(os.environ.get("PORT", 8080))
+    default_port = int(os.environ.get("PORT", 5000))
     default_host = os.environ.get("HOST", "0.0.0.0")
     parser = argparse.ArgumentParser(description="Profilent Mass Mail Sender")
     parser.add_argument("--port", type=int, default=default_port, help=f"Server port (default {default_port})")
     parser.add_argument("--ngrok", action="store_true", help="Launch public ngrok tunnel automatically")
     parser.add_argument("--token", type=str, default=None, help="Ngrok authtoken")
+    parser.add_argument("--reload", action="store_true", help="Enable auto-reload for local development")
     args = parser.parse_args()
 
     if args.token:
@@ -1405,4 +2489,13 @@ if __name__ == "__main__":
         else:
             print(f"[NGROK] Warning: {tunnel_res.get('error')}\n")
 
-    uvicorn.run("app:app", host=default_host, port=args.port, reload=True)
+    dev_reload = args.reload or os.environ.get("DEV_RELOAD", "false").strip().lower() in ("1", "true", "yes")
+    uvicorn.run(
+        "app:app",
+        host=default_host,
+        port=args.port,
+        reload=dev_reload,
+        workers=1,
+        proxy_headers=True,
+        forwarded_allow_ips="*",
+    )
