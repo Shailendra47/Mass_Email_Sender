@@ -1,0 +1,275 @@
+[
+  {
+    "id": "SES-20261217-124858",
+    "name": "Scheduled Holiday Blast",
+    "type": "direct",
+    "created_at": "2026-12-17T12:48:58+05:30",
+    "sender_email": "s-ad2e1ad4",
+    "subject": "Scheduled Blast to {company_name}",
+    "group_id": "grp-3cc85faf",
+    "group_name": "Group 1 - Commercial Cleaners",
+    "pause_seconds": 120.0,
+    "is_follow_up": false,
+    "follow_up_to": null,
+    "total_recipients": 3,
+    "valid_count": 3,
+    "invalid_count": 0,
+    "sent_count": 0,
+    "failed_count": 0,
+    "status": "interrupted",
+    "details": []
+  },
+  {
+    "id": "SES-20261217-124850",
+    "name": "Mailmerge Session (Validated - 1 To)",
+    "type": "validated",
+    "created_at": "2026-12-17T12:48:50+05:30",
+    "sender_email": "harshit@profilent.tech",
+    "subject": "Hi {first_name}, validated send test",
+    "group_id": null,
+    "group_name": null,
+    "pause_seconds": 2.0,
+    "is_follow_up": false,
+    "follow_up_to": null,
+    "total_recipients": 2,
+    "valid_count": 1,
+    "invalid_count": 1,
+    "sent_count": 1,
+    "failed_count": 0,
+    "status": "completed",
+    "details": [
+      {
+        "recipient": "hello@partnersclean.com",
+        "name": "Alex",
+        "company": "PartnersClean",
+        "sender": "harshit@profilent.tech",
+        "variant": "A",
+        "status": "sent",
+        "details": "[DRY RUN] Simulation successful. Email formatted and ready.",
+        "timestamp": "12:48:51"
+      }
+    ]
+  },
+  {
+    "id": "SES-20261217-124849",
+    "name": "Mailmerge Session (Direct - 1 To)",
+    "type": "direct",
+    "created_at": "2026-12-17T12:48:49+05:30",
+    "sender_email": "harshit@profilent.tech",
+    "subject": "Hi {first_name}, direct send test",
+    "group_id": null,
+    "group_name": null,
+    "pause_seconds": 2.0,
+    "is_follow_up": false,
+    "follow_up_to": null,
+    "total_recipients": 1,
+    "valid_count": 1,
+    "invalid_count": 0,
+    "sent_count": 1,
+    "failed_count": 0,
+    "status": "completed",
+    "details": [
+      {
+        "recipient": "shailendrasinghdeo369@gmail.com",
+        "name": "John",
+        "company": "Partners Commercial",
+        "sender": "harshit@profilent.tech",
+        "variant": "A",
+        "status": "sent",
+        "details": "[DRY RUN] Simulation successful. Email formatted and ready.",
+        "timestamp": "12:48:50"
+      }
+    ]
+  },
+  {
+    "id": "SES-20261217-124824",
+    "name": "Mailmerge Session (Validated - 1 To)",
+    "type": "validated",
+    "created_at": "2026-12-17T12:48:24+05:30",
+    "sender_email": "harshit@profilent.tech",
+    "subject": "Hi {first_name}, validated send test",
+    "group_id": null,
+    "group_name": null,
+    "pause_seconds": 2.0,
+    "is_follow_up": false,
+    "follow_up_to": null,
+    "total_recipients": 2,
+    "valid_count": 1,
+    "invalid_count": 1,
+    "sent_count": 1,
+    "failed_count": 0,
+    "status": "completed",
+    "details": [
+      {
+        "recipient": "hello@partnersclean.com",
+        "name": "Alex",
+        "company": "PartnersClean",
+        "sender": "harshit@profilent.tech",
+        "variant": "A",
+        "status": "sent",
+        "details": "[DRY RUN] Simulation successful. Email formatted and ready.",
+        "timestamp": "12:48:25"
+      }
+    ]
+  },
+  {
+    "id": "SES-20261217-124823",
+    "name": "Mailmerge Session (Direct - 1 To)",
+    "type": "direct",
+    "created_at": "2026-12-17T12:48:23+05:30",
+    "sender_email": "harshit@profilent.tech",
+    "subject": "Hi {first_name}, direct send test",
+    "group_id": null,
+    "group_name": null,
+    "pause_seconds": 2.0,
+    "is_follow_up": false,
+    "follow_up_to": null,
+    "total_recipients": 1,
+    "valid_count": 1,
+    "invalid_count": 0,
+    "sent_count": 1,
+    "failed_count": 0,
+    "status": "completed",
+    "details": [
+      {
+        "recipient": "shailendrasinghdeo369@gmail.com",
+        "name": "John",
+        "company": "Partners Commercial",
+        "sender": "harshit@profilent.tech",
+        "variant": "A",
+        "status": "sent",
+        "details": "[DRY RUN] Simulation successful. Email formatted and ready.",
+        "timestamp": "12:48:24"
+      }
+    ]
+  },
+  {
+    "id": "SES-20261217-124804",
+    "name": "Follow-up: Initial Blast to Group 1 - Commercial Cleaners",
+    "type": "direct",
+    "created_at": "2026-12-17T12:48:04+05:30",
+    "sender_email": "harshit@profilent.tech",
+    "subject": "Following up on my previous note",
+    "group_id": "grp-3cc85faf",
+    "group_name": "Group 1 - Commercial Cleaners",
+    "pause_seconds": 0.5,
+    "is_follow_up": true,
+    "follow_up_to": "SES-20261217-124802",
+    "total_recipients": 3,
+    "valid_count": 3,
+    "invalid_count": 0,
+    "sent_count": 3,
+    "failed_count": 0,
+    "status": "completed",
+    "details": [
+      {
+        "recipient": "alex.cleaning@example.com",
+        "name": "Alex Taylor",
+        "company": "CleanCo Ltd",
+        "sender": "harshit@profilent.tech",
+        "variant": "A",
+        "status": "sent",
+        "details": "[DRY RUN] Simulation successful. Email formatted and ready.",
+        "timestamp": "12:48:04"
+      },
+      {
+        "recipient": "sarah.cleaning@example.com",
+        "name": "Sarah Jenkins",
+        "company": "Sparkle Services",
+        "sender": "harshit@profilent.digital",
+        "variant": "A",
+        "status": "sent",
+        "details": "[DRY RUN] Simulation successful. Email formatted and ready.",
+        "timestamp": "12:48:05"
+      },
+      {
+        "recipient": "mike.cleaning@example.com",
+        "name": "Mike Brown",
+        "company": "Apex Cleaning",
+        "sender": "harshit@profilent.tech",
+        "variant": "A",
+        "status": "sent",
+        "details": "[DRY RUN] Simulation successful. Email formatted and ready.",
+        "timestamp": "12:48:05"
+      }
+    ]
+  },
+  {
+    "id": "SES-20261217-124802",
+    "name": "Initial Blast to Group 1 - Commercial Cleaners",
+    "type": "direct",
+    "created_at": "2026-12-17T12:48:02+05:30",
+    "sender_email": "harshit@profilent.tech",
+    "subject": "Hi {first_name}, proposal for {company_name}",
+    "group_id": "grp-3cc85faf",
+    "group_name": "Group 1 - Commercial Cleaners",
+    "pause_seconds": 0.5,
+    "is_follow_up": false,
+    "follow_up_to": null,
+    "total_recipients": 3,
+    "valid_count": 3,
+    "invalid_count": 0,
+    "sent_count": 3,
+    "failed_count": 0,
+    "status": "completed",
+    "details": [
+      {
+        "recipient": "alex.cleaning@example.com",
+        "name": "Alex Taylor",
+        "company": "CleanCo Ltd",
+        "sender": "harshit@profilent.tech",
+        "variant": "A",
+        "status": "sent",
+        "details": "[DRY RUN] Simulation successful. Email formatted and ready.",
+        "timestamp": "12:48:03"
+      },
+      {
+        "recipient": "sarah.cleaning@example.com",
+        "name": "Sarah Jenkins",
+        "company": "Sparkle Services",
+        "sender": "harshit@profilent.tech",
+        "variant": "A",
+        "status": "sent",
+        "details": "[DRY RUN] Simulation successful. Email formatted and ready.",
+        "timestamp": "12:48:03"
+      },
+      {
+        "recipient": "mike.cleaning@example.com",
+        "name": "Mike Brown",
+        "company": "Apex Cleaning",
+        "sender": "harshit@profilent.tech",
+        "variant": "A",
+        "status": "sent",
+        "details": "[DRY RUN] Simulation successful. Email formatted and ready.",
+        "timestamp": "12:48:04"
+      }
+    ]
+  },
+  {
+    "id": "SES-20261217-124754",
+    "name": "Automated Test Session",
+    "type": "validated",
+    "created_at": "2026-12-17T12:47:54+05:30",
+    "sender_email": "harshit@profilent.tech",
+    "subject": "Test Subject {first_name}",
+    "group_id": null,
+    "group_name": null,
+    "pause_seconds": 2.0,
+    "is_follow_up": false,
+    "follow_up_to": null,
+    "total_recipients": 5,
+    "valid_count": 5,
+    "invalid_count": 0,
+    "sent_count": 5,
+    "failed_count": 0,
+    "status": "completed",
+    "details": [
+      {
+        "recipient": "test1@example.com",
+        "name": "John Doe",
+        "status": "sent",
+        "details": "Accepted"
+      }
+    ]
+  }
+]

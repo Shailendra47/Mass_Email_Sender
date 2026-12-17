@@ -1,0 +1,52 @@
+[
+  {
+    "id": "u-admin",
+    "username": "Admin",
+    "password": "",
+    "full_name": "Administrator",
+    "email": "",
+    "role": "Admin",
+    "is_active": true,
+    "created_at": "2026-12-08T16:13:32+05:30"
+  },
+  {
+    "id": "u-909418e2",
+    "username": "shailendraSDE",
+    "password": "pbkdf2$9581f1fd60dcfeabd161dd79560f3198$5f18598ce24f6422dfc93111e6b0b151b41f80cc1176513e487d98975fe141de",
+    "full_name": "Shailendra singh deo",
+    "email": "shailendrasinghdeo369@gmail.com",
+    "role": "User",
+    "is_active": true,
+    "created_at": "2026-12-09T10:09:10+05:30"
+  },
+  {
+    "id": "u-edb43778",
+    "username": "PriyankaBDE",
+    "password": "Priyanka123",
+    "full_name": "Priyanka Dusat",
+    "email": "priyanka.profilent@gmail.com",
+    "role": "User",
+    "is_active": true,
+    "created_at": "2026-12-09T16:14:49+05:30"
+  },
+  {
+    "id": "u-145d6173",
+    "username": "Tikam",
+    "password": "pbkdf2$c5dce61f7b48e47e53bba9ccdbb6e444$9407f431ab2203fd9c05f059a6bf33a773e9053c032bf0d891ca3a26cdf65381",
+    "full_name": "Tikam singh bisht",
+    "email": "tikam.profilent@gmail.com",
+    "role": "User",
+    "is_active": true,
+    "created_at": "2026-12-09T16:16:16+05:30"
+  },
+  {
+    "id": "u-8a8e37e3",
+    "username": "Harshit Kumar",
+    "password": "pbkdf2$a350e2a500f7f537d80e292d7031b7a7$5c253046bdb066196d7dd1bf02def859c232b221b25ce049c3428c98d5a3a6b7",
+    "full_name": "Harshit",
+    "email": "Harshit@profilent.digital",
+    "role": "User",
+    "is_active": true,
+    "created_at": "2026-12-15T17:05:49+05:30"
+  }
+]

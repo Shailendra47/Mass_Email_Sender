@@ -1,0 +1,10 @@
+# Automatic HTTPS Reverse Proxy (Caddy)
+# Replace mail.yourdomain.com with your actual domain pointing to this server.
+mail.yourdomain.com {
+    encode gzip
+    reverse_proxy 127.0.0.1:5000 {
+        header_up X-Forwarded-Proto {scheme}
+        header_up X-Forwarded-Host {host}
+        header_up X-Forwarded-For {remote_host}
+    }
+}

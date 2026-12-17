@@ -1,0 +1,3 @@
+email,smtp_server,smtp_port,imap_server,imap_port,sent_folder,max_emails
+harshit@profilent.tech,smtp.hostinger.com,465,imap.hostinger.com,993,INBOX.Sent,75
+harshit@profilent.digital,smtp.hostinger.com,460,imap.hostinger.com,993,INBOX.Sent,75

@@ -1,0 +1,18 @@
+# systemd service for Profilent MassMailSender (Amazon Linux / Ubuntu)
+# Copy to: /etc/systemd/system/profilent.service
+
+[Unit]
+Description=Profilent Mass Mail Sender (FastAPI)
+After=network.target
+
+[Service]
+Type=simple
+User=ec2-user
+WorkingDirectory=/opt/MassMailSender
+EnvironmentFile=/opt/MassMailSender/.env
+ExecStart=/opt/MassMailSender/venv/bin/uvicorn app:app --host 127.0.0.1 --port 5000 --workers 1 --proxy-headers --forwarded-allow-ips=*
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

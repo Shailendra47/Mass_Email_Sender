@@ -1,0 +1,183 @@
+================================================================================
+PROFILENT MASS MAIL SENDER & OUTREACH PLATFORM — PROJECT DOCUMENTATION
+================================================================================
+
+1. OVERVIEW & TECH STACK
+--------------------------------------------------------------------------------
+- Backend: FastAPI (Python), Uvicorn (--workers 1 --proxy-headers)
+- Frontend: HTML5 + Tailwind CSS + Lucide Icons + Modular Vanilla JS
+- Database: MongoDB Atlas (pymongo) with local JSON fallback when offline
+- Email / DNS: smtplib (SMTP_SSL / STARTTLS), imaplib (IMAPS), dnspython (MX/SPF/DKIM/DMARC)
+- AI Integration: Google Gemini REST API (GEMINI_API_KEY, GEMINI_MODEL)
+- File Parsing / Export: csv, openpyxl (.xlsx), SheetJS (XLSX in browser)
+
+2. PROJECT STRUCTURE
+--------------------------------------------------------------------------------
+- app.py                                      Root entrypoint shim (delegates to backend.app)
+- backend/app.py                              FastAPI application & API routes
+- backend/email_engine.py                     SMTP dispatch, IMAP replies, Spintax, merge, tracking
+- backend/scheduler_engine.py                 Background scheduler & reply-aware follow-ups
+- backend/validator_engine.py                 RFC syntax + DNS MX email validator
+- backend/ngrok_manager.py                    Optional Ngrok tunnel manager
+- middleware/auth.py                          7-day MongoDB token TTL, role guards, rate limiter
+- middleware/http_middleware.py               GZip, static cache-control, 500 error handler
+- databases/data_manager.py                   MongoDB/JSON data layer & enc2:: secret cipher
+- databases/mongo_store.py                    MongoDB Atlas connection, TTL cache, bulk & O(1) upsert
+- databases/daily_counts.json                 Local daily count fallback
+- csv_files/                                  contacts.csv, senders.csv, sent_log.csv
+- frontend/templates/index.html               Main single-page workspace UI & modals
+- frontend/static/js/app.js                   Core frontend state, auth, campaigns, CRM, senders
+- frontend/static/js/modules/database_modal.js       Database Dashboard & MongoDB Collections viewer
+- frontend/static/js/modules/outreach_enhancements.js Templates, AI Draft, DNS check, A/B, Follow-ups, Export
+- frontend/static/css/outlook.css             Custom editor, pill, and scrollbar styling
+- deploy/                                     Caddyfile, nginx.conf, httpd-profilent.conf, profilent.service
+- scripts/verify_production.py                Env, DNS deliverability, and E2E smoke test suite
+- tests/                                      API, system, ngrok, and advanced feature tests
+- docs/                                       info.txt, MassMailSenderArchitectureGuide.pdf
+- .env / .env.example / pyrightconfig.json    Environment secrets & Pylance path config
+
+3. ROLES, AUTHENTICATION & SECURITY WORKFLOW
+--------------------------------------------------------------------------------
+- Admin Role:
+  - Sidebar sections: Dashboard, Email Accounts, Bounced, Validated, Users.
+  - Navbar utility: Database Dashboard icon (CRUD for Validated/Removed + MongoDB Collections).
+  - Full visibility across all users' groups, campaigns, sessions, and CRM leads.
+- User Role:
+  - Sidebar sections: Campaign, Contact Groups, Email Accounts, CRM.
+  - Navbar utility: Blue User Guide & Help booklet icon.
+  - Strictly scoped to the logged-in user's own groups, campaigns, and CRM leads.
+- Session & Security:
+  - Bearer tokens stored in MongoDB auth_tokens collection with 7-day TTL index.
+  - Thread-safe token cache + negative-lookup cache (_MISSING_TOKEN_CACHE).
+  - Sliding-window login rate limiter (429 Too Many Requests after 10 failures / 5 min).
+  - Sender SMTP passwords encrypted at rest (enc2:: HMAC-authenticated stream cipher).
+  - Startup recovery marks stale "in_progress" sessions from a restart as "interrupted".
+
+4. CORE COMPONENTS & WORKFLOWS
+--------------------------------------------------------------------------------
+A. Campaign 4-Step Workflow (Campaign Section)
+   1. Campaign Setup: Enter Campaign Name, choose Email Accounts (multi-select), select Contact Group.
+   2. Draft Message:
+      - Saved Email Templates Library (Load, Save, Delete).
+      - AI Email & Subject Writer (Gemini) for generating or rewriting outreach copy.
+      - Rich WYSIWYG body editor + Subject with {first_name}, {last_name}, {email},
+        {company_name}, {job_title}, {website}, {unsubscribe_link} merge tags & {Hi|Hello|Hey} Spintax.
+      - Attach Files button (in toolbar and below editor) supporting any file format.
+      - Multi-Step Automated Follow-Up Sequences (+ Add Follow-Up Step with delay days;
+        automatically skipped if recipient replies or unsubscribes).
+      - Optional A/B Split Testing (50/50 Variant B Subject & Body).
+   3. Final Preview: Displays live merged To, From, Subject, Drafted Message, and attachments.
+   4. Validate & Send / Schedule:
+      - Inline RFC + DNS MX validation (separating Valid vs Invalid/Bounced).
+      - Options: Send Now or Schedule (with timezone), Dry Run, Track Opens, Track Clicks,
+        and Business Hours Only (Mon-Fri 9:00 AM - 5:00 PM).
+   - Campaign Table & Summary:
+     - Click any campaign row to view CAMPAIGN DETAILS alert box.
+     - Active/Inactive one-way toggle, Replies inbox, Refresh (5s max timeout),
+       and CSV/Excel Analytics Export.
+
+B. Contact Groups (Named Sessions)
+   - Create Group modal: 1) Enter Group Name, 2) Upload .csv or .xlsx and map columns
+     (email, first_name, last_name, company_name, job_title, website) with live preview.
+   - Click any group card to inspect Contacts in Selected Group or load into Campaign.
+
+C. Email Accounts (Senders)
+   - Add/Edit SMTP & IMAP accounts, daily quota, signature, jittered Min/Max Delay (s),
+     and Warmup ramp-up (+/day).
+   - Test SMTP connection button & In-App Check DNS Health (SPF / DKIM / DMARC) badges.
+
+D. CRM Pipeline
+   - Lead stages (New, Contacted, Replied, Qualified, Won, Lost, Validated, Bounced),
+     Warmth (Hot/Warm/Cold), tags, deal value, follow-up date, notes, and email timeline.
+   - Bulk actions, follow-up modal, and Export CSV / Export Excel.
+
+E. Admin Database Dashboard & MongoDB Collections
+   - Browse & Edit Validated/Removed email records (CRUD) and Validation History.
+   - MongoDB Collections tab: live storage/data/index stats + View & filter documents per collection.
+
+5. MONGODB ATLAS COLLECTIONS (17)
+--------------------------------------------------------------------------------
+- auth_tokens          Session tokens with 7-day expires_at TTL index
+- bounced_emails       Suppressed SMTP-bounced addresses
+- campaigns            Synced campaign drafts, status, A/B & tracking settings
+- crm_leads            CRM recipient profiles, stages, warmth, notes, follow-ups
+- daily_counts         Per-sender daily send counters
+- drafts               Saved compose draft singleton
+- email_templates      Reusable saved Subject + Body templates
+- groups               Named contact groups with imported recipient lists
+- invalid_emails       Addresses flagged invalid by email validator
+- scheduled_jobs       Scheduled campaigns & multi-step follow-up jobs
+- senders              Email accounts (passwords encrypted at rest with enc2::)
+- sent_logs            Per-email dispatch log entries
+- sessions             Campaign dispatch session summaries & progress
+- tracking_events      Open pixel and link click tracking events (with A/B variant)
+- unsubscribed_emails  Opt-out suppression list from /unsubscribe links
+- users                User accounts & roles
+- validated_emails     Verified valid email records
+
+6. API ENDPOINTS REFERENCE
+--------------------------------------------------------------------------------
+Auth & Health:
+- POST   /api/login                                Login & issue 7-day Bearer token (rate-limited)
+- POST   /api/logout                               Revoke Bearer token
+- GET    /api/me                                   Current authenticated user info
+- GET    /api/dev/version                          Asset mtime signature for live-reload
+
+Email Accounts (Senders):
+- GET    /api/senders                              List senders (with warmup-adjusted quota)
+- POST   /api/senders                              Add sender (encrypts password at rest)
+- PUT    /api/senders/{sender_id}                  Update sender
+- DELETE /api/senders/{sender_id}                  Delete sender
+- POST   /api/senders/{sender_id}/test             Test SMTP login
+- GET    /api/senders/{sender_id}/dns-health       Check SPF / DKIM / DMARC DNS records
+
+Campaigns, Drafts, Templates & AI:
+- GET    /api/campaigns                            List synced campaigns
+- POST   /api/campaigns                            Create/upsert campaign
+- PUT    /api/campaigns/{campaign_id}              Update campaign
+- DELETE /api/campaigns/{campaign_id}              Delete campaign
+- GET/POST /api/draft                              Load/save single draft
+- POST   /api/draft/preview                        Render mailmerge preview
+- GET    /api/templates                            List saved email templates
+- POST   /api/templates                            Save email template
+- DELETE /api/templates/{tpl_id}                   Delete email template
+- POST   /api/ai/draft-email                       Generate/rewrite email via Gemini API
+
+Sending, Scheduling, Replies & Tracking:
+- POST   /api/send                                 Start batch send + optional follow-up steps
+- GET    /api/send/status/{session_id}             Poll live task progress
+- POST   /api/schedule                             Schedule future send
+- GET    /api/scheduled                            List scheduled jobs
+- DELETE /api/scheduled/{job_id}                   Cancel scheduled job
+- GET    /api/dashboard/stats                      Dispatch stats & sessions
+- GET    /api/replies                              Fetch IMAP inbox replies
+- POST   /api/replies/send                         Send direct reply
+- GET    /api/track/open/{tracking_id}.png         1x1 open-tracking pixel
+- GET    /api/track/click/{tracking_id}            Click-tracking redirect
+- GET    /api/tracking/stats                       Open/click totals & Variant A/B breakdown
+- GET/POST /unsubscribe                            Public HMAC-verified opt-out endpoint
+- GET    /api/unsubscribed                         List unsubscribed addresses
+
+Contact Groups & Email Validator:
+- GET/POST/PUT/DELETE /api/groups                  Manage contact groups
+- POST   /api/contacts/csv-preview                 Parse .csv/.xlsx headers & sample rows
+- POST   /api/contacts/import-mapped               Import mapped CSV contacts into a group
+- POST   /api/validate                             Batch RFC + DNS MX validation
+- POST   /api/validate/commit                      Save validated/invalid results
+- GET    /api/master/suppression                   List validated, invalid, & bounced emails
+
+CRM, Users & MongoDB Admin:
+- GET/POST /api/crm/leads                          List/upsert CRM leads
+- POST   /api/crm/leads/bulk                       Bulk stage/tag/delete CRM actions
+- GET    /api/crm/leads/{email}/timeline           Recipient email activity timeline
+- GET/POST/PUT/DELETE /api/users                   Admin user management
+- GET    /api/mongo/status                         MongoDB Atlas connection status
+- GET    /api/mongo/collections                    Per-collection storage & index stats
+- GET    /api/mongo/collections/{collection_name}  Inspect & filter collection documents (redacted)
+
+7. VERIFICATION & DEPLOYMENT
+--------------------------------------------------------------------------------
+- Local Run:        python app.py
+- Production Run:   uvicorn app:app --host 127.0.0.1 --port 5000 --workers 1 --proxy-headers --forwarded-allow-ips="*"
+- Smoke & DNS Test: python scripts/verify_production.py --domain yourdomain.com
+================================================================================

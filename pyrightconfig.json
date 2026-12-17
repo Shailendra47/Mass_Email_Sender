@@ -1,0 +1,9 @@
+{
+  "extraPaths": [
+    ".",
+    "backend",
+    "databases",
+    "middleware"
+  ],
+  "reportMissingModuleSource": "none"
+}
