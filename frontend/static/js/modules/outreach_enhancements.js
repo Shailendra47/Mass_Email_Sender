@@ -32,17 +32,12 @@ async function syncCampaignsFromServer() {
     const res = await fetch("/api/campaigns", { headers: getAuthHeaders() });
     if (!res.ok) return;
     const serverItems = await res.json();
-    if (Array.isArray(serverItems) && serverItems.length > 0) {
+    if (Array.isArray(serverItems)) {
       campaignItems = serverItems;
       try {
         localStorage.setItem(getCampaignStorageKey(), JSON.stringify(campaignItems));
       } catch (e) {}
       if (typeof renderCampaignItems === "function") renderCampaignItems();
-    } else if (Array.isArray(campaignItems) && campaignItems.length > 0) {
-      // Push existing local drafts to MongoDB on first sync
-      for (const item of campaignItems) {
-        persistCampaignToServer(item);
-      }
     }
   } catch (e) {}
 }
@@ -332,21 +327,25 @@ function exportCampaignAnalytics(fmt = "csv") {
 // ==========================================
 // AI EMAIL & SUBJECT WRITER (GEMINI)
 // ==========================================
-function toggleAiDraftBar() {
-  const bar = document.getElementById("draft-ai-bar");
+function toggleAiDraftBar(target = "a") {
+  const isB = target === "b";
+  const bar = document.getElementById(isB ? "draft-ai-bar-b" : "draft-ai-bar");
   if (!bar) return;
   bar.classList.toggle("hidden");
   if (!bar.classList.contains("hidden")) {
-    const inp = document.getElementById("draft-ai-prompt");
+    const inp = document.getElementById(isB ? "draft-ai-prompt-b" : "draft-ai-prompt");
     if (inp) inp.focus();
   }
 }
 
-async function runAiDraftEmail(mode = "generate", btn = null) {
-  const prompt = (document.getElementById("draft-ai-prompt")?.value || "").trim();
-  const tone = document.getElementById("draft-ai-tone")?.value || "professional";
-  const subject = document.getElementById("compose-subject")?.value || "";
-  const body = typeof getComposeBodyValue === "function" ? getComposeBodyValue() : "";
+async function runAiDraftEmail(mode = "generate", btn = null, target = "a") {
+  const isB = target === "b";
+  const prompt = (document.getElementById(isB ? "draft-ai-prompt-b" : "draft-ai-prompt")?.value || "").trim();
+  const tone = document.getElementById(isB ? "draft-ai-tone-b" : "draft-ai-tone")?.value || "professional";
+  const subjId = isB ? "compose-subject-b" : "compose-subject";
+  const bodyId = isB ? "compose-body-b" : "compose-body";
+  const subject = document.getElementById(subjId)?.value || "";
+  const body = typeof getComposeBodyValue === "function" ? getComposeBodyValue(bodyId) : "";
   if (mode === "rewrite" && !subject.trim() && !body.trim()) {
     alert("Please enter a subject or draft body first to rewrite.");
     return;
@@ -362,11 +361,11 @@ async function runAiDraftEmail(mode = "generate", btn = null) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "AI draft request failed.");
     if (data.subject) {
-      const sEl = document.getElementById("compose-subject");
+      const sEl = document.getElementById(subjId);
       if (sEl) sEl.value = data.subject;
     }
     if (data.body && typeof setComposeBodyValue === "function") {
-      setComposeBodyValue(data.body);
+      setComposeBodyValue(data.body, bodyId);
     }
     if (typeof syncActiveCampaignFromInputs === "function") syncActiveCampaignFromInputs();
   } catch (err) {

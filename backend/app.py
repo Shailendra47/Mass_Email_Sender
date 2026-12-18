@@ -20,7 +20,7 @@ from databases.data_manager import (
     get_senders, add_sender, update_sender, delete_sender, update_sender_limit,
     get_sessions, get_session, create_session, update_session, delete_session,
     load_daily_counts, load_contacts_csv, get_saved_draft, save_draft,
-    get_groups, get_group, create_group, update_group, delete_group,
+    get_groups, get_group, create_group, update_group, delete_group, save_groups,
     remove_emails_from_group, is_email_bounced, get_bounced_emails,
     get_invalid_emails, record_invalid_emails, get_validated_emails,
     record_validated_emails, upsert_validated_group, delete_master_email, upsert_master_email,
@@ -31,11 +31,15 @@ from databases.data_manager import (
     get_email_templates, upsert_email_template, delete_email_template,
     get_unsubscribed_emails, add_unsubscribed_email, is_email_unsubscribed,
     get_tracking_events, record_tracking_event,
-    now_text, today_text
+    now_text, today_text, prune_contacts_csv_to_validated, filter_and_dedupe_rows,
+    get_cached_replies, save_cached_replies,
 )
-from validator_engine import validate_emails_batch, validate_single_email
+from validator_engine import (
+    validate_emails_batch, validate_single_email,
+    VALIDATION_TASKS, start_validation_background,
+)
 from email_engine import (
-    ACTIVE_TASKS, start_sending_background, test_smtp_connection,
+    ACTIVE_TASKS, start_sending_background, cancel_sending_task, test_smtp_connection,
     personalize_text, make_email_message, fetch_inbox_replies, send_reply_email,
     verify_unsubscribe_token, build_unsubscribe_url,
 )
@@ -174,11 +178,17 @@ class GroupCreateRequest(BaseModel):
 class GroupUpdateRequest(BaseModel):
     name: Optional[str] = None
     contacts: Optional[list[dict]] = None
+    assigned_users: Optional[list[str]] = None
+
+class AssignUserGroupsRequest(BaseModel):
+    group_ids: list[str] = []
 
 class CsvImportMappedRequest(BaseModel):
     group_name: str
     field_mapping: dict[str, str] # e.g. {"Email Address": "email", "First Name": "first_name"}
-    rows: list[dict]
+    rows: list[dict] = []
+    upload_id: Optional[str] = None
+    manual_contacts: list[dict] = []
 
 class ScheduleSendRequest(BaseModel):
     type: str = "direct"
@@ -216,7 +226,11 @@ class FollowUpRequest(BaseModel):
     sender_passwords: dict[str, str] = {}
     pause_seconds: Optional[float] = 2.0
     dry_run: bool = False
-    send_to: str = "all" # "all" or "sent_only"
+    send_to: str = "all" # "all", "sent_only", or "unsent_only"
+    exclude_replied: Optional[bool] = True
+    track_opens: Optional[bool] = False
+    track_clicks: Optional[bool] = False
+    business_hours_only: Optional[bool] = False
     schedule: bool = False
     scheduled_time: Optional[str] = None
     timezone: Optional[str] = "UTC"
@@ -498,26 +512,56 @@ def list_contacts(auth: bool = Depends(verify_admin)):
     contacts = load_contacts_csv()
     return {"total": len(contacts), "contacts": contacts}
 
+def _user_can_access_group(grp: dict, username: str) -> bool:
+    uname_l = (username or "").strip().lower()
+    if not uname_l:
+        return False
+    if (grp.get("created_by") or "admin").strip().lower() == uname_l:
+        return True
+    assigned = grp.get("assigned_users") or []
+    return any(str(u).strip().lower() == uname_l for u in assigned)
+
+
 @app.get("/api/groups")
-def list_groups(authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
+def list_groups(
+    summary: bool = False,
+    q: Optional[str] = None,
+    page: Optional[int] = None,
+    limit: Optional[int] = None,
+    authorization: Optional[str] = Header(None),
+    auth: bool = Depends(verify_admin),
+):
     groups = get_groups()
     if _is_admin_auth(authorization):
         if not groups:
-            return [create_group("Default Prospects", [], created_by="Admin")]
-        return groups
-    uname = _get_username_from_auth(authorization).strip()
-    uname_l = uname.lower()
-    user_groups = [g for g in groups if (g.get("created_by") or "admin").strip().lower() == uname_l]
-    if not user_groups:
-        user_groups = [create_group("Default Prospects", [], created_by=uname)]
-    return user_groups
+            groups = [create_group("Default Prospects", [], created_by="Admin")]
+    else:
+        uname = _get_username_from_auth(authorization).strip()
+        groups = [g for g in groups if _user_can_access_group(g, uname)]
+        if not groups:
+            groups = [create_group("Default Prospects", [], created_by=uname)]
+
+    if q and q.strip():
+        ql = q.strip().lower()
+        groups = [g for g in groups if ql in (g.get("name") or "").lower()]
+
+    if page is not None and limit is not None and limit > 0:
+        start = max(0, (max(1, page) - 1) * limit)
+        groups = groups[start:start + limit]
+
+    if summary:
+        return [
+            {k: v for k, v in g.items() if k != "contacts"}
+            for g in groups
+        ]
+    return groups
 
 @app.get("/api/groups/{group_id}")
 def view_group(group_id: str, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
     grp = get_group(group_id)
     if not grp:
         raise HTTPException(status_code=404, detail="Group not found.")
-    if not _is_admin_auth(authorization) and (grp.get("created_by") or "admin").strip().lower() != _get_username_from_auth(authorization).strip().lower():
+    if not _is_admin_auth(authorization) and not _user_can_access_group(grp, _get_username_from_auth(authorization)):
         raise HTTPException(status_code=403, detail="Access denied to this group.")
     return grp
 
@@ -525,18 +569,25 @@ def view_group(group_id: str, authorization: Optional[str] = Header(None), auth:
 def create_new_group(req: GroupCreateRequest, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
     if not req.name.strip():
         raise HTTPException(status_code=400, detail="Group name is required.")
-    new_grp = create_group(req.name, req.contacts, created_by=_get_username_from_auth(authorization))
-    return {"success": True, "group": new_grp}
+    try:
+        new_grp = create_group(req.name, req.contacts, created_by=_get_username_from_auth(authorization))
+        return {"success": True, "group": new_grp}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 @app.put("/api/groups/{group_id}")
 def edit_group(group_id: str, req: GroupUpdateRequest, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
     grp = get_group(group_id)
     if not grp:
         raise HTTPException(status_code=404, detail="Group not found.")
-    if not _is_admin_auth(authorization) and (grp.get("created_by") or "admin").strip().lower() != _get_username_from_auth(authorization).strip().lower():
+    is_adm = _is_admin_auth(authorization)
+    if not is_adm and not _user_can_access_group(grp, _get_username_from_auth(authorization)):
         raise HTTPException(status_code=403, detail="Access denied to this group.")
+    payload = req.dict(exclude_unset=True)
+    if not is_adm:
+        payload.pop("assigned_users", None)
     try:
-        updated = update_group(group_id, req.dict(exclude_unset=True))
+        updated = update_group(group_id, payload)
         return {"success": True, "group": updated}
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -651,8 +702,15 @@ def _parse_xlsx_rows(content: bytes) -> tuple[list[str], list[dict]]:
     return fieldnames, clean_rows
 
 
+_CSV_UPLOAD_CACHE: dict[str, list[dict]] = {}
+
+
 @app.post("/api/contacts/csv-preview")
-async def preview_csv_for_mapping(file: UploadFile = File(...), auth: bool = Depends(verify_admin)):
+async def preview_csv_for_mapping(
+    file: UploadFile = File(...),
+    authorization: Optional[str] = Header(None),
+    auth: bool = Depends(verify_admin),
+):
     content = await file.read()
     fname = (file.filename or "").lower()
     is_xlsx = fname.endswith((".xlsx", ".xlsm")) or content[:4] == b"PK\x03\x04"
@@ -691,60 +749,127 @@ async def preview_csv_for_mapping(file: UploadFile = File(...), auth: bool = Dep
         except Exception as e:
             raise HTTPException(status_code=400, detail=f"Failed to parse CSV file: {str(e)}")
 
+    # Identify email column to check in-file duplicates and cross-file (existing groups) duplicates
+    cols = [c.strip() for c in fieldnames if c and c.strip()]
+    email_col = next(
+        (c for c in cols if any(k in c.lower() for k in ("email", "e-mail", "mail"))),
+        None,
+    )
+    if not email_col and clean_rows:
+        for c in cols:
+            if any("@" in str(r.get(c, "")) for r in clean_rows[:10]):
+                email_col = c
+                break
+
+    owner = _get_username_from_auth(authorization)
+    is_adm = _is_admin_auth(authorization)
+    hygiene = filter_and_dedupe_rows(
+        clean_rows,
+        email_getter=(lambda r: str(r.get(email_col, "") if email_col else "")),
+        owner=owner,
+        is_admin=is_adm,
+        filter_suppressed=True,
+    )
+    filtered_rows = hygiene["rows"]
+
+    upload_id = f"csv-{uuid.uuid4().hex[:10]}"
+    if len(_CSV_UPLOAD_CACHE) >= 30:
+        _CSV_UPLOAD_CACHE.pop(next(iter(_CSV_UPLOAD_CACHE)), None)
+    _CSV_UPLOAD_CACHE[upload_id] = filtered_rows
+
     return {
-        "total_rows": len(clean_rows),
-        "columns": [c.strip() for c in fieldnames if c and c.strip()],
-        "preview_rows": clean_rows[:5],
-        "all_rows": clean_rows
+        "upload_id": upload_id,
+        "raw_total_rows": len(clean_rows),
+        "total_rows": len(filtered_rows),
+        "in_file_duplicates": hygiene["in_file_duplicates"],
+        "existing_duplicates": hygiene["existing_duplicates"],
+        "suppressed_filtered": hygiene["suppressed_filtered"],
+        "columns": cols,
+        "preview_rows": filtered_rows[:5],
+        "all_rows": filtered_rows,
     }
 
 @app.post("/api/contacts/import-mapped")
 def import_mapped_csv_contacts(req: CsvImportMappedRequest, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
     """
     Imports contacts using custom field mapping and saves them into a named Group.
-    Field mapping example: {"Email Address": "email", "First Name": "first_name", "Company": "company_name"}
+    Supports server-staged upload_id so large CSVs do not need to be re-uploaded.
     """
     if not req.group_name.strip():
         raise HTTPException(status_code=400, detail="Group name is required.")
-    if not req.rows:
+    source_rows = _CSV_UPLOAD_CACHE.pop(req.upload_id, None) if req.upload_id else None
+    if source_rows is None:
+        source_rows = req.rows
+    if not source_rows and not req.manual_contacts:
         raise HTTPException(status_code=400, detail="No rows provided to import.")
 
     # Invert mapping so we map CSV column -> target tool field
     # target tool fields: email, first_name, last_name, company_name, job_title, website
-    mapped_contacts = []
-    for row in req.rows:
+    owner = _get_username_from_auth(authorization)
+    is_adm = _is_admin_auth(authorization)
+
+    raw_mapped = list(req.manual_contacts or [])
+    for row in (source_rows or []):
         contact = {}
         for csv_col, tool_field in req.field_mapping.items():
             if not tool_field or tool_field == "ignore":
                 continue
-            val = row.get(csv_col, "").strip()
+            val = str(row.get(csv_col, "") or "").strip()
             contact[tool_field.lower()] = val
-        if contact.get("email"):
-            mapped_contacts.append(contact)
+        if (contact.get("email") or "").strip():
+            raw_mapped.append(contact)
+
+    hygiene = filter_and_dedupe_rows(
+        raw_mapped,
+        email_getter=(lambda c: c.get("email") or ""),
+        owner=owner,
+        is_admin=is_adm,
+        filter_suppressed=True,
+    )
+    mapped_contacts = hygiene["rows"]
+    in_file_duplicates = hygiene["in_file_duplicates"]
+    existing_duplicates = hygiene["existing_duplicates"]
+    suppressed_filtered = hygiene["suppressed_filtered"]
 
     if not mapped_contacts:
+        if existing_duplicates > 0 or in_file_duplicates > 0 or suppressed_filtered > 0:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"All emails were filtered ({in_file_duplicates} in-file duplicates, "
+                    f"{existing_duplicates} already in existing groups, {suppressed_filtered} bounced/invalid/unsubscribed)."
+                ),
+            )
         raise HTTPException(status_code=400, detail="No contacts with valid email addresses found after applying field mapping.")
 
-    new_group = create_group(req.group_name, mapped_contacts, created_by=_get_username_from_auth(authorization))
+    try:
+        new_group = create_group(req.group_name, mapped_contacts, created_by=owner)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     return {
         "success": True,
-        "message": f"Successfully created group '{new_group['name']}' with {new_group['contact_count']} contacts.",
+        "message": f"Successfully created group '{new_group['name']}' with {new_group['contact_count']} unique contacts.",
+        "in_file_duplicates": in_file_duplicates,
+        "existing_duplicates": existing_duplicates,
+        "suppressed_filtered": suppressed_filtered,
         "group": new_group
     }
 
 # --------------------------------------------------
 # EMAIL VALIDATOR (RFC + DNS MX)
 # --------------------------------------------------
-def _filter_bounced_recipients(recipients: list[dict]) -> tuple[list[dict], list[str]]:
-    """Filter out previously bounced emails in O(N) with a single bounced-set lookup."""
-    bounced_set = {k.strip().lower() for k in get_bounced_emails().keys() if k}
-    if not bounced_set:
+def _filter_bounced_recipients(recipients: list[dict], include_unsub: bool = False) -> tuple[list[dict], list[str]]:
+    """Filter out previously bounced (and optionally unsubscribed) emails in a single O(N) pass."""
+    suppressed = {k.strip().lower() for k in get_bounced_emails().keys() if k}
+    if include_unsub:
+        suppressed.update(k.strip().lower() for k in get_unsubscribed_emails().keys() if k)
+    if not suppressed:
         return recipients, []
     clean = []
     skipped = []
     for r in recipients:
         em = (r.get("email") or "").strip().lower()
-        if em and em in bounced_set:
+        if em and em in suppressed:
             skipped.append(em)
         else:
             clean.append(r)
@@ -783,6 +908,21 @@ def validate_emails(req: ValidateRequest, auth: bool = Depends(verify_admin)):
         results["all_results"] = bounced_rejected + results.get("all_results", [])
     return results
 
+@app.post("/api/validate/start")
+def start_async_validation(req: ValidateRequest, auth: bool = Depends(verify_admin)):
+    """Start async chunked email validation for large lists and return a job_id for progress polling."""
+    job_id = f"val-{uuid.uuid4().hex[:10]}"
+    return start_validation_background(job_id, req.emails, check_mx=req.check_mx, chunk_size=100)
+
+
+@app.get("/api/validate/status/{job_id}")
+def get_async_validation_status(job_id: str, auth: bool = Depends(verify_admin)):
+    task = VALIDATION_TASKS.get(job_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="Validation job not found.")
+    return task
+
+
 @app.post("/api/validate/export")
 def export_validated_csv(req: ValidateRequest, auth: bool = Depends(verify_admin)):
     results = validate_emails_batch(req.emails, check_mx=req.check_mx)
@@ -790,10 +930,12 @@ def export_validated_csv(req: ValidateRequest, auth: bool = Depends(verify_admin
     writer = csv.writer(output)
     writer.writerow(["Email", "Status", "Is Valid", "Reason", "MX Records"])
     for item in results["all_results"]:
+        if not item.get("is_valid"):
+            continue
         writer.writerow([
             item["email"],
             item["status"].upper(),
-            "YES" if item["is_valid"] else "NO",
+            "YES",
             item["reason"],
             "; ".join(item.get("mx_records", []))
         ])
@@ -824,9 +966,6 @@ def trigger_send(req: SendRequest, request: Request, authorization: Optional[str
     recipients = req.recipients
     if not recipients:
         raise HTTPException(status_code=400, detail="No recipients provided.")
-
-    if len(recipients) > 200:
-        raise HTTPException(status_code=400, detail="Batch size exceeds safe limit (max 200 at a time).")
 
     recipients, bounced_skipped_list = _filter_bounced_recipients(recipients)
     unsub_set = {k.strip().lower() for k in get_unsubscribed_emails().keys() if k}
@@ -957,6 +1096,100 @@ def trigger_send(req: SendRequest, request: Request, authorization: Optional[str
         "invalid_count": invalid_count
     }
 
+@app.post("/api/send/cancel/{session_id}")
+def cancel_send_job(session_id: str, auth: bool = Depends(verify_admin)):
+    cancelled = cancel_sending_task(session_id)
+    if not cancelled:
+        session = get_session(session_id)
+        if not session:
+            raise HTTPException(status_code=404, detail="Session not found.")
+        return {"success": True, "status": session.get("status", "completed")}
+    return {"success": True, "status": "cancelling"}
+
+
+@app.post("/api/sessions/{session_id}/resume")
+def resume_interrupted_session(
+    session_id: str,
+    request: Request,
+    authorization: Optional[str] = Header(None),
+    auth: bool = Depends(verify_admin),
+):
+    """Resume an interrupted/cancelled/partial dispatch by sending only to recipients not yet marked 'sent'."""
+    parent = get_session(session_id)
+    if not parent:
+        raise HTTPException(status_code=404, detail="Session not found.")
+
+    sent_emails = {
+        (d.get("recipient") or "").strip().lower()
+        for d in (parent.get("details") or [])
+        if d.get("status") == "sent" and d.get("recipient")
+    }
+    candidates = []
+    seen = set()
+    if parent.get("group_id"):
+        grp = get_group(parent["group_id"])
+        if grp and grp.get("contacts"):
+            for c in grp["contacts"]:
+                em = (c.get("email") or "").strip().lower()
+                if em and em not in sent_emails and em not in seen:
+                    seen.add(em)
+                    candidates.append(dict(c))
+    for d in (parent.get("details") or []):
+        em = (d.get("recipient") or "").strip().lower()
+        if em and em not in sent_emails and em not in seen:
+            seen.add(em)
+            candidates.append({
+                "email": em,
+                "first_name": (d.get("name") or "").split(" ")[0],
+                "last_name": " ".join((d.get("name") or "").split(" ")[1:]),
+                "company_name": d.get("company", ""),
+            })
+
+    candidates, _ = _filter_bounced_recipients(candidates, include_unsub=True)
+    if not candidates:
+        raise HTTPException(status_code=400, detail="No unsent recipients remain to resume.")
+
+    senders = get_senders()
+    parent_sender = (parent.get("sender_email") or "").strip().lower()
+    matched_senders = [s["id"] for s in senders if (s.get("email") or "").strip().lower() == parent_sender]
+    sender_ids = matched_senders or ([s["id"] for s in senders] if senders else [])
+    if not sender_ids:
+        raise HTTPException(status_code=400, detail="No sender accounts configured.")
+
+    new_session_id = f"SES-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+    owner = _get_username_from_auth(authorization)
+    create_session({
+        "id": new_session_id,
+        "name": f"Resume: {parent.get('name', parent['id'])}",
+        "type": parent.get("type", "direct"),
+        "created_by": owner,
+        "sender_email": parent.get("sender_email") or senders[0]["email"],
+        "subject": parent.get("subject") or "(Resumed Campaign)",
+        "group_id": parent.get("group_id"),
+        "group_name": parent.get("group_name"),
+        "pause_seconds": parent.get("pause_seconds") or 2.0,
+        "resumed_from": session_id,
+        "total_recipients": len(candidates),
+        "valid_count": len(candidates),
+        "invalid_count": 0,
+        "status": "in_progress",
+        "sent_count": 0,
+        "failed_count": 0,
+        "details": [],
+    })
+    start_sending_background(
+        session_id=new_session_id,
+        sender_ids=sender_ids,
+        recipients=candidates,
+        subject_tpl=parent.get("subject") or "",
+        body_tpl="",
+        signature="",
+        dry_run=False,
+        pause_seconds=float(parent.get("pause_seconds") or 2.0),
+        tracking_base_url=_get_public_base_url(request),
+    )
+    return {"success": True, "session_id": new_session_id, "remaining_recipients": len(candidates)}
+
 @app.get("/api/send/status/{session_id}")
 def get_send_status(session_id: str, auth: bool = Depends(verify_admin)):
     if session_id in ACTIVE_TASKS:
@@ -1010,7 +1243,14 @@ def get_dashboard_stats(scope: Optional[str] = None, authorization: Optional[str
     }
 
 @app.get("/api/dashboard/sessions")
-def list_sessions(scope: Optional[str] = None, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
+def list_sessions(
+    scope: Optional[str] = None,
+    q: Optional[str] = None,
+    page: Optional[int] = None,
+    limit: Optional[int] = None,
+    authorization: Optional[str] = Header(None),
+    auth: bool = Depends(verify_admin),
+):
     sessions = get_sessions()
     if scope == "user":
         uname_l = _get_username_from_auth(authorization).strip().lower()
@@ -1034,6 +1274,17 @@ def list_sessions(scope: Optional[str] = None, authorization: Optional[str] = He
             if j.get("status") == "scheduled" and (j.get("created_by") or "admin").strip().lower() == uname_l
         ]
         sessions = user_scheduled + sessions
+    if q and q.strip():
+        ql = q.strip().lower()
+        sessions = [
+            s for s in sessions
+            if ql in (s.get("name") or "").lower()
+            or ql in (s.get("group_name") or "").lower()
+            or ql in (s.get("subject") or "").lower()
+        ]
+    if page is not None and limit is not None and limit > 0:
+        start = max(0, (max(1, page) - 1) * limit)
+        sessions = sessions[start:start + limit]
     summary_rows = []
     for s in sessions:
         row = {k: v for k, v in s.items() if k != "details"}
@@ -1193,8 +1444,28 @@ def delete_attachment_file(stored_name: str, auth: bool = Depends(verify_admin))
 
 
 @app.get("/api/replies")
-def get_email_replies(limit: int = 15, sender_id: Optional[str] = None, email: Optional[str] = None, refresh: bool = False, auth: bool = Depends(verify_admin)):
-    return fetch_inbox_replies(limit_per_sender=limit, sender_id=sender_id, email_filter=email, force_refresh=refresh)
+def get_email_replies(
+    limit: int = 15,
+    sender_id: Optional[str] = None,
+    email: Optional[str] = None,
+    refresh: bool = False,
+    force_refresh: bool = False,
+    auth: bool = Depends(verify_admin),
+):
+    should_refresh = bool(refresh or force_refresh)
+    if not should_refresh and not sender_id and not email:
+        cached = get_cached_replies()
+        if cached and (time.time() - float(cached.get("cached_ts") or 0)) < 300:
+            return cached
+    res = fetch_inbox_replies(
+        limit_per_sender=limit,
+        sender_id=sender_id,
+        email_filter=email,
+        force_refresh=should_refresh,
+    )
+    if not sender_id and not email and isinstance(res, dict):
+        save_cached_replies(res)
+    return res
 
 
 @app.post("/api/replies/send")
@@ -1219,12 +1490,22 @@ def cancel_job(job_id: str, auth: bool = Depends(verify_admin)):
     return {"success": True, "message": "Scheduled job cancelled."}
 
 @app.post("/api/follow-up")
-def create_follow_up(req: FollowUpRequest, auth: bool = Depends(verify_admin)):
+def create_follow_up(
+    req: FollowUpRequest,
+    request: Request,
+    authorization: Optional[str] = Header(None),
+    auth: bool = Depends(verify_admin),
+):
     parent = get_session(req.parent_session_id)
     if not parent:
         raise HTTPException(status_code=404, detail="Parent session not found.")
 
     details = parent.get("details", [])
+    sent_in_parent = {
+        (d.get("recipient") or "").strip().lower()
+        for d in details
+        if d.get("status") == "sent" and d.get("recipient")
+    }
     recipients = []
     seen = set()
     for d in details:
@@ -1232,6 +1513,8 @@ def create_follow_up(req: FollowUpRequest, auth: bool = Depends(verify_admin)):
         if not r_email or r_email in seen:
             continue
         if req.send_to == "sent_only" and d.get("status") != "sent":
+            continue
+        if req.send_to == "unsent_only" and d.get("status") == "sent":
             continue
         seen.add(r_email)
         recipients.append({
@@ -1250,6 +1533,8 @@ def create_follow_up(req: FollowUpRequest, auth: bool = Depends(verify_admin)):
                 continue
             if req.send_to == "sent_only" and d.get("status") != "sent":
                 continue
+            if req.send_to == "unsent_only" and d.get("status") == "sent":
+                continue
             seen.add(r_email)
             recipients.append({
                 "email": r_email,
@@ -1258,27 +1543,49 @@ def create_follow_up(req: FollowUpRequest, auth: bool = Depends(verify_admin)):
                 "company_name": d.get("company", "")
             })
 
-    # Fallback to group contacts if group_id is associated
-    if not recipients and parent.get("group_id"):
+    # Fallback to group contacts if group_id is associated (or for unsent_only on interrupted runs)
+    if (not recipients or req.send_to == "unsent_only") and parent.get("group_id") and req.send_to != "sent_only":
         grp = get_group(parent["group_id"])
         if grp and grp.get("contacts"):
             for c in grp["contacts"]:
                 c_email = (c.get("email") or "").strip().lower()
-                if c_email and c_email not in seen:
-                    seen.add(c_email)
-                    recipients.append({
-                        "email": c_email,
-                        "first_name": c.get("first_name", ""),
-                        "last_name": c.get("last_name", ""),
-                        "company_name": c.get("company_name", "")
-                    })
+                if not c_email or c_email in seen:
+                    continue
+                if req.send_to == "unsent_only" and c_email in sent_in_parent:
+                    continue
+                seen.add(c_email)
+                recipients.append({
+                    "email": c_email,
+                    "first_name": c.get("first_name", ""),
+                    "last_name": c.get("last_name", ""),
+                    "company_name": c.get("company_name", "")
+                })
 
-    # Exclude any previously bounced emails from follow-ups in a single lookup
-    recipients, _bounced_skipped = _filter_bounced_recipients(recipients)
+    # Exclude bounced and unsubscribed emails in a single O(N) pass
+    recipients, _bounced_skipped = _filter_bounced_recipients(recipients, include_unsub=True)
+
+    # Exclude contacts who already replied if requested
+    replied_skipped = 0
+    if req.exclude_replied and recipients:
+        try:
+            inbox = fetch_inbox_replies(limit_per_sender=40)
+            replied_set = {
+                (m.get("from_email") or "").strip().lower()
+                for m in (inbox.get("replies") or [])
+                if m.get("from_email")
+            }
+            if replied_set:
+                before_n = len(recipients)
+                recipients = [r for r in recipients if (r.get("email") or "").strip().lower() not in replied_set]
+                replied_skipped = before_n - len(recipients)
+        except Exception:
+            pass
 
     if not recipients:
         raise HTTPException(status_code=400, detail="No recipients match the follow-up criteria.")
 
+    owner = _get_username_from_auth(authorization)
+    tracking_base_url = _get_public_base_url(request)
     session_name = f"Follow-up: {parent.get('name', parent['id'])}"
     senders = get_senders()
     sender_ids = req.sender_ids if req.sender_ids else ([s["id"] for s in senders] if senders else [])
@@ -1288,6 +1595,7 @@ def create_follow_up(req: FollowUpRequest, auth: bool = Depends(verify_admin)):
         job = create_scheduled_job({
             "session_name": session_name,
             "type": "direct",
+            "created_by": owner,
             "group_id": parent.get("group_id"),
             "group_name": parent.get("group_name", "Follow-up Group"),
             "sender_ids": sender_ids,
@@ -1302,16 +1610,23 @@ def create_follow_up(req: FollowUpRequest, auth: bool = Depends(verify_admin)):
             "timezone": req.timezone or "UTC",
             "target_timestamp": ts,
             "is_follow_up": True,
-            "follow_up_to": req.parent_session_id
+            "follow_up_to": req.parent_session_id,
+            "stop_on_reply": bool(req.exclude_replied),
+            "tracking_base_url": tracking_base_url,
+            "track_opens": bool(req.track_opens),
+            "track_clicks": bool(req.track_clicks),
+            "business_hours_only": bool(req.business_hours_only),
         })
-        return {"success": True, "scheduled": True, "job": job}
+        return {"success": True, "scheduled": True, "job": job, "replied_skipped": replied_skipped}
     else:
         new_session_id = f"SES-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
-        primary_sender = parent.get("sender_email") or (senders[0]["email"] if senders else "default")
+        chosen_sender = next((s for s in senders if s["id"] in sender_ids), None)
+        primary_sender = (chosen_sender["email"] if chosen_sender else None) or parent.get("sender_email") or (senders[0]["email"] if senders else "default")
         create_session({
             "id": new_session_id,
             "name": session_name,
             "type": "direct",
+            "created_by": owner,
             "sender_email": primary_sender,
             "subject": req.subject,
             "group_id": parent.get("group_id"),
@@ -1337,10 +1652,14 @@ def create_follow_up(req: FollowUpRequest, auth: bool = Depends(verify_admin)):
             signature=req.signature,
             dry_run=req.dry_run,
             pause_seconds=req.pause_seconds or 2.0,
-            sender_passwords=req.sender_passwords
+            sender_passwords=req.sender_passwords,
+            tracking_base_url=tracking_base_url,
+            track_opens=bool(req.track_opens),
+            track_clicks=bool(req.track_clicks),
+            business_hours_only=bool(req.business_hours_only),
         )
 
-        return {"success": True, "scheduled": False, "session_id": new_session_id, "recipients_count": len(recipients)}
+        return {"success": True, "scheduled": False, "session_id": new_session_id, "recipients_count": len(recipients), "replied_skipped": replied_skipped}
 
 # --------------------------------------------------
 # NGROK TUNNEL CONTROLS
@@ -1348,6 +1667,7 @@ def create_follow_up(req: FollowUpRequest, auth: bool = Depends(verify_admin)):
 @app.on_event("startup")
 def startup_event():
     try:
+        mongo_store.ensure_indexes()
         for ses in get_sessions():
             if ses.get("status") == "in_progress" and ses.get("id") not in ACTIVE_TASKS:
                 update_session(ses["id"], {"status": "interrupted"})
@@ -1471,8 +1791,8 @@ class ValidateCommitRequest(BaseModel):
 @app.post("/api/validate/commit")
 def commit_validation_results(req: ValidateCommitRequest, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
     """
-    Save validated emails in DB + a separate Validated Contact Group,
-    remove invalid emails from source group, and record invalid emails in Master Dashboard.
+    Keep ONLY validated emails in the source Contact Group and CONTACTS_CSV,
+    save validated emails in DB, and record invalid emails in Master Dashboard.
     """
     source_label = req.campaign_name or req.group_name or "Email Validator"
     valid_set = {(v.get("email") or "").strip().lower() for v in req.valid_emails if v.get("email")}
@@ -1483,24 +1803,37 @@ def commit_validation_results(req: ValidateCommitRequest, authorization: Optiona
     if req.valid_emails:
         record_validated_emails(req.valid_emails, source=source_label, created_by=owner)
 
-    # 2. Save validated contacts into a separate group
-    valid_contacts = [
-        c for c in req.contacts
-        if (c.get("email") or "").strip().lower() in valid_set
-    ]
-    if not valid_contacts and valid_set:
-        valid_contacts = [{"email": em} for em in sorted(valid_set)]
-    validated_group = upsert_validated_group(source_label, valid_contacts, created_by=owner) if valid_contacts else None
+    # 2. If validating a Contact Group, keep ONLY validated emails inside that group (remove all others)
+    validated_group = None
+    removed_from_group = 0
+    if req.group_id:
+        grp = get_group(req.group_id)
+        if grp:
+            before_contacts = grp.get("contacts") or []
+            kept_contacts = [
+                c for c in before_contacts
+                if (c.get("email") or "").strip().lower() in valid_set
+            ]
+            removed_from_group = len(before_contacts) - len(kept_contacts)
+            validated_group = update_group(req.group_id, {"contacts": kept_contacts})
+    else:
+        valid_contacts = [
+            c for c in req.contacts
+            if (c.get("email") or "").strip().lower() in valid_set
+        ]
+        if not valid_contacts and valid_set:
+            valid_contacts = [{"email": em} for em in sorted(valid_set)]
+        validated_group = upsert_validated_group(source_label, valid_contacts, created_by=owner) if valid_contacts else None
 
-    # 3. Remove invalid & bounced emails from source group
-    if req.group_id and invalid_set:
-        remove_emails_from_group(req.group_id, invalid_set)
+    # 3. Update csv_files/contacts.csv so only validated emails remain
+    csv_removed = prune_contacts_csv_to_validated(valid_set, invalid_set)
 
     return {
         "success": True,
         "validated_group": validated_group,
         "valid_recorded": len(req.valid_emails),
-        "invalid_removed": len(req.invalid_emails)
+        "invalid_removed": max(len(req.invalid_emails), removed_from_group),
+        "csv_removed": csv_removed,
     }
 
 @app.get("/api/master/suppression")
@@ -1737,6 +2070,31 @@ def admin_delete_user_campaign(user_id: str, kind: str, item_id: str, auth: bool
         return {"success": True}
     else:
         raise HTTPException(status_code=400, detail="Invalid campaign kind.")
+
+@app.put("/api/users/{user_id}/groups")
+def assign_groups_to_user(user_id: str, req: AssignUserGroupsRequest, auth: bool = Depends(verify_master_admin)):
+    """Admin-only: assign or unassign Contact Groups for an individual user."""
+    users = get_users()
+    target_user = next((u for u in users if u.get("id") == user_id), None)
+    if not target_user:
+        raise HTTPException(status_code=404, detail="User not found.")
+    uname = (target_user.get("username") or "").strip()
+    uname_l = uname.lower()
+    wanted_ids = set(req.group_ids or [])
+
+    groups = get_groups()
+    assigned_names = []
+    for g in groups:
+        assigned = [str(u).strip() for u in (g.get("assigned_users") or []) if str(u).strip()]
+        assigned_without = [u for u in assigned if u.lower() != uname_l]
+        if g["id"] in wanted_ids:
+            if not any(u.lower() == uname_l for u in assigned):
+                assigned_without.append(uname)
+            assigned_names.append(g.get("name", g["id"]))
+        g["assigned_users"] = assigned_without
+    save_groups(groups)
+    return {"success": True, "username": uname, "assigned_group_ids": list(wanted_ids), "assigned_group_names": assigned_names}
+
 
 @app.put("/api/users/{user_id}")
 def update_user_endpoint(user_id: str, req: UserUpdateRequest, auth: bool = Depends(verify_master_admin)):

@@ -253,3 +253,20 @@ def upsert_collection_item(name: str, item: dict, key_field: str = "id") -> bool
     except Exception as e:
         print(f"[MONGO] Upsert error ({name}): {e}")
         return False
+
+
+def ensure_indexes() -> None:
+    """Create MongoDB indexes for fast lookups, sorting, and pagination."""
+    db = get_db()
+    if db is None:
+        return
+    try:
+        for coll_name in ("groups", "sessions", "campaigns", "users", "senders", "scheduled_jobs", "email_templates"):
+            db[coll_name].create_index("id", unique=False)
+        db["groups"].create_index("created_by")
+        db["sessions"].create_index([("created_at", -1)])
+        db["sessions"].create_index("created_by")
+        db["crm_leads"].create_index("email")
+        db["auth_tokens"].create_index("token")
+    except Exception as e:
+        print(f"[MONGO] Index setup warning: {e}")

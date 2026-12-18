@@ -3,6 +3,30 @@
     "email": "invalid-address.com",
     "reason": "Filtered during validated send",
     "source": "Validated Send",
-    "recorded_at": "2026-12-17T12:48:50+05:30"
+    "recorded_at": "2026-12-18T16:45:37+05:30"
+  },
+  "info@vintagerealestate.ae": {
+    "email": "info@vintagerealestate.ae",
+    "reason": "Filtered during validated send",
+    "source": "Arabian Talks Real Estate",
+    "recorded_at": "2026-12-17T16:43:50+05:30"
+  },
+  "info@pinnaclestate.com": {
+    "email": "info@pinnaclestate.com",
+    "reason": "Filtered during validated send",
+    "source": "Arabian Talks Real Estate",
+    "recorded_at": "2026-12-17T16:43:50+05:30"
+  },
+  "info@xclusivedubai.com": {
+    "email": "info@xclusivedubai.com",
+    "reason": "Filtered during validated send",
+    "source": "Arabian Talks Real Estate",
+    "recorded_at": "2026-12-17T16:43:50+05:30"
+  },
+  "info@katalystproperties.ae": {
+    "email": "info@katalystproperties.ae",
+    "reason": "Filtered during validated send",
+    "source": "Arabian Talks Real Estate",
+    "recorded_at": "2026-12-17T16:43:50+05:30"
   }
 }

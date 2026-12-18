@@ -616,11 +616,12 @@ function updateSidebarPageSummary(sectionKey) {
     iconName = "users";
     const senders = Array.isArray(currentSenders) ? currentSenders : [];
     const totalSentToday = senders.reduce((acc, s) => acc + (Number(s.sent_today) || 0), 0);
-    const totalLimit = senders.reduce((acc, s) => acc + (Number(s.max_emails) || 200), 0);
-    const remaining = Math.max(0, totalLimit - totalSentToday);
+    const hasUnlimited = senders.some(s => Number(s.max_emails) === 0);
+    const totalLimit = senders.reduce((acc, s) => acc + (s.max_emails === 0 ? 0 : (Number(s.max_emails) || 200)), 0);
+    const remaining = hasUnlimited ? "∞" : Math.max(0, totalLimit - totalSentToday);
     html = [
       row("mail", "bg-blue-50 text-[#2a94f4]", "Accounts", "Refresh accounts", senders.length, "text-[#2a94f4]", "loadSenders()"),
-      row("check-circle-2", "bg-emerald-50 text-emerald-600", "Sent Today", `Limit: ${totalLimit}`, totalSentToday, "text-emerald-600", "loadSenders()"),
+      row("check-circle-2", "bg-emerald-50 text-emerald-600", "Sent Today", hasUnlimited ? "Limit: Unlimited" : `Limit: ${totalLimit}`, totalSentToday, "text-emerald-600", "loadSenders()"),
       row("gauge", "bg-slate-100 text-slate-600", "Remaining Quota", "Add email account", remaining, "text-slate-800", "openAddSenderModal()"),
     ].join("");
   } else if (key === "crm") {
@@ -890,6 +891,10 @@ async function handleMasterLogin() {
 }
 
 function openAdminSubTab(subName) {
+  if (!_bypassCampaignLeaveGuard && isCreatingCampaignActive()) {
+    promptUnsavedCampaignGuard(() => openAdminSubTab(subName));
+    return;
+  }
   const adminOnlyTabs = new Set(["overview", "users"]);
   if (adminOnlyTabs.has(subName) && !isCurrentUserAdmin()) {
     showCustomAlert("Admin section is only available when signed in with Admin credentials.", "ADMIN ACCESS ONLY");
@@ -904,6 +909,10 @@ function openAdminSubTab(subName) {
 }
 
 function switchTab(tabName, masterSub = "overview") {
+  if (!_bypassCampaignLeaveGuard && tabName !== "compose" && isCreatingCampaignActive()) {
+    promptUnsavedCampaignGuard(() => switchTab(tabName, masterSub));
+    return;
+  }
   const u = currentLoggedInUser || {};
   const isLoggedIn = !!(authToken && u.username);
   const isAdminAccount = isLoggedIn && (
@@ -1176,7 +1185,7 @@ function renderComposeSendersList() {
       <div class="flex items-center space-x-2 min-w-0">
         <input type="checkbox" class="compose-sender-check rounded text-[#2a94f4]" value="${s.id}" ${isChecked ? "checked" : ""} onchange="onComposeSenderCheckChanged()">
         <span class="font-medium text-slate-800 truncate">${escapeHtml(s.display_name || s.email)}</span>
-        <span class="text-[10px] text-slate-400 flex-shrink-0">(${s.sent_today || 0}/${s.max_emails})</span>
+        <span class="text-[10px] text-slate-400 flex-shrink-0">(${s.sent_today || 0}/${Number(s.max_emails) === 0 ? '∞' : (s.max_emails || 200)})</span>
       </div>
       <input type="number" id="compose-sender-limit-${s.id}" value="${savedLimit}" min="1" max="10000" placeholder="Max" title="Set number of mails this sender sends in this campaign" onclick="event.stopPropagation()" class="w-14 bg-white border border-slate-200 rounded-md px-1.5 py-0.5 text-[10px] text-center font-semibold focus:outline-none focus:border-[#2a94f4]">
     `;
@@ -1228,9 +1237,10 @@ function renderSendersCards() {
 
   currentSenders.forEach(s => {
     const sent = s.sent_today || 0;
-    const max = s.max_emails || 200;
-    const pct = Math.min(100, Math.round((sent / max) * 100));
-    const isLimitReached = sent >= max;
+    const max = s.max_emails ?? 200;
+    const isUnlimited = Number(max) === 0;
+    const pct = isUnlimited ? 0 : Math.min(100, Math.round((sent / max) * 100));
+    const isLimitReached = !isUnlimited && sent >= max;
 
     const card = document.createElement("div");
     card.className = "bg-white p-3.5 rounded-xl border border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-2.5";
@@ -1254,7 +1264,7 @@ function renderSendersCards() {
       <div class="space-y-1">
         <div class="flex justify-between text-xs text-gray-600">
           <span>Daily Quota</span>
-          <span class="font-semibold">${sent} / ${max} sent</span>
+          <span class="font-semibold">${sent} / ${isUnlimited ? '∞ (Unlimited)' : max} sent</span>
         </div>
         <div class="w-full bg-gray-200 rounded-full h-2">
           <div class="bg-[#2a94f4] h-2 rounded-full" style="width: ${pct}%"></div>
@@ -1270,9 +1280,9 @@ function renderSendersCards() {
 
       <!-- Manual Daily Limit Setter -->
       <div class="bg-blue-50/70 p-2 rounded border border-blue-100 flex items-center justify-between text-xs">
-        <span class="font-semibold text-blue-900">Manual Daily Limit:</span>
+        <span class="font-semibold text-blue-900">Manual Daily Limit (0 = ∞):</span>
         <div class="flex items-center space-x-1.5">
-          <input type="number" id="limit-input-${s.id}" value="${max}" min="1" max="10000" class="w-16 bg-white border border-blue-300 rounded px-1.5 py-0.5 text-xs text-center font-bold">
+          <input type="number" id="limit-input-${s.id}" value="${max}" min="0" max="1000000" class="w-16 bg-white border border-blue-300 rounded px-1.5 py-0.5 text-xs text-center font-bold">
           <button onclick="saveSenderLimitManually('${s.id}')" class="px-2 py-0.5 bg-[#2a94f4] hover:bg-[#1b82e2] text-white rounded text-[11px] font-semibold shadow-2xs">Set</button>
         </div>
       </div>
@@ -1305,9 +1315,9 @@ function renderSendersCards() {
 
 async function saveSenderLimitManually(senderId) {
   const input = document.getElementById(`limit-input-${senderId}`);
-  const max_emails = parseInt(input.value);
-  if (!max_emails || max_emails <= 0) {
-    alert("Please enter a valid positive daily email limit.");
+  const max_emails = parseInt(input.value, 10);
+  if (isNaN(max_emails) || max_emails < 0) {
+    alert("Please enter 0 (Unlimited) or a valid positive daily email limit.");
     return;
   }
   try {
@@ -1364,7 +1374,7 @@ function openEditSenderModal(senderId) {
   document.getElementById("sender-modal-imap-server").value = s.imap_server || "imap.hostinger.com";
   document.getElementById("sender-modal-imap-port").value = s.imap_port || 993;
   document.getElementById("sender-modal-sent-folder").value = s.sent_folder || "INBOX.Sent";
-  document.getElementById("sender-modal-max").value = s.max_emails || 200;
+  document.getElementById("sender-modal-max").value = s.max_emails ?? 200;
   document.getElementById("sender-modal-password").value = "";
   const sigInp = document.getElementById("sender-modal-signature");
   if (sigInp) sigInp.value = s.signature || "";
@@ -1393,7 +1403,8 @@ async function saveSenderFromModal() {
   const imap_server = document.getElementById("sender-modal-imap-server").value.trim();
   const imap_port = parseInt(document.getElementById("sender-modal-imap-port").value) || 993;
   const sent_folder = document.getElementById("sender-modal-sent-folder").value.trim();
-  const max_emails = parseInt(document.getElementById("sender-modal-max").value) || 200;
+  const rawMaxModal = parseInt(document.getElementById("sender-modal-max").value, 10);
+  const max_emails = isNaN(rawMaxModal) ? 200 : Math.max(0, rawMaxModal);
   const password = document.getElementById("sender-modal-password").value.trim();
   const signature = (document.getElementById("sender-modal-signature")?.value || "").trim();
   const min_delay_sec = parseFloat(document.getElementById("sender-modal-min-delay")?.value) || 2;
@@ -1609,14 +1620,14 @@ async function loadDraft() {
   }
 }
 
-function getComposeBodyValue() {
-  const el = document.getElementById("compose-body");
+function getComposeBodyValue(editorId = "compose-body") {
+  const el = document.getElementById(editorId);
   if (!el) return "";
   return el.tagName === "TEXTAREA" ? el.value : el.innerHTML;
 }
 
-function setComposeBodyValue(val) {
-  const el = document.getElementById("compose-body");
+function setComposeBodyValue(val, editorId = "compose-body") {
+  const el = document.getElementById(editorId);
   if (!el) return;
   const text = val || "";
   if (el.tagName === "TEXTAREA") {
@@ -1676,18 +1687,18 @@ async function saveCurrentDraft() {
   }
 }
 
-function formatDoc(cmd, val = null) {
-  const editor = document.getElementById("compose-body");
+function formatDoc(cmd, val = null, editorId = "compose-body") {
+  const editor = document.getElementById(editorId);
   if (!editor) return;
   editor.focus();
   document.execCommand(cmd, false, val);
   syncActiveCampaignFromInputs();
 }
 
-function insertLinkPrompt() {
+function insertLinkPrompt(editorId = "compose-body") {
   const url = prompt("Enter link URL (e.g. https://profilent.digital):", "https://");
   if (!url) return;
-  const editor = document.getElementById("compose-body");
+  const editor = document.getElementById(editorId);
   if (!editor) return;
   editor.focus();
   const sel = window.getSelection();
@@ -1700,8 +1711,8 @@ function insertLinkPrompt() {
 }
 
 function insertTag(field, tag) {
-  if (field === "subject") {
-    const el = document.getElementById("compose-subject");
+  if (field === "subject" || field === "subject_b") {
+    const el = document.getElementById(field === "subject_b" ? "compose-subject-b" : "compose-subject");
     if (!el) return;
     const start = typeof el.selectionStart === "number" ? el.selectionStart : el.value.length;
     const end = typeof el.selectionEnd === "number" ? el.selectionEnd : el.value.length;
@@ -1709,7 +1720,7 @@ function insertTag(field, tag) {
     el.focus();
     syncActiveCampaignFromInputs();
   } else {
-    const el = document.getElementById("compose-body");
+    const el = document.getElementById(field === "body_b" ? "compose-body-b" : "compose-body");
     if (!el) return;
     el.focus();
     const sel = window.getSelection();
@@ -2167,7 +2178,7 @@ async function triggerValidateThenSend() {
             onGroupSelected(activeGroupId);
           }
         }
-        if (currentReceiverMode === "multiple" && (data.invalid_emails || []).length > 0) {
+        if (currentReceiverMode === "multiple") {
           const validEmails = (data.valid_emails || []).map(v => v.email);
           document.getElementById("multiple-to-textarea").value = validEmails.join("\n");
           updateMultipleCount();
@@ -2251,7 +2262,7 @@ function downloadValidationCSV() {
     const url = window.URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "validated_emails_report.csv";
+    a.download = "validated_emails.csv";
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -2353,9 +2364,15 @@ async function initiateSendingJob({ type, recipients, senderIds, senderPasswords
   const counter = document.getElementById("send-progress-counter");
   const logsTerminal = document.getElementById("send-progress-logs");
   const closeBtn = document.getElementById("send-progress-close-btn");
+  const cancelBtn = document.getElementById("send-progress-cancel-btn");
 
   modal.classList.remove("hidden");
   closeBtn.classList.add("hidden");
+  if (cancelBtn) {
+    cancelBtn.classList.remove("hidden");
+    cancelBtn.disabled = false;
+    cancelBtn.textContent = "Cancel Progress";
+  }
   progressBar.style.width = "0%";
   counter.textContent = `0 / ${recipients.length}`;
   logsTerminal.innerHTML = `<div class="text-blue-300">Initializing ${type.toUpperCase()} sending job (Gap: ${pauseSeconds}s)...</div>`;
@@ -2384,7 +2401,7 @@ async function initiateSendingJob({ type, recipients, senderIds, senderPasswords
         followup_steps: typeof collectFollowUpSteps === "function" ? collectFollowUpSteps() : [],
         ab_enabled: !!document.getElementById("compose-ab-enabled")?.checked,
         subject_b: document.getElementById("compose-subject-b")?.value || "",
-        body_b: document.getElementById("compose-body-b")?.value || "",
+        body_b: getComposeBodyValue("compose-body-b"),
         business_hours_only: !!document.getElementById("check-business-hours")?.checked
       })
     });
@@ -2392,6 +2409,7 @@ async function initiateSendingJob({ type, recipients, senderIds, senderPasswords
     const data = await res.json();
     if (!res.ok) {
       logsTerminal.innerHTML += `<div class="text-red-400">Error: ${data.detail || 'Failed to start sending job'}</div>`;
+      if (cancelBtn) cancelBtn.classList.add("hidden");
       closeBtn.classList.remove("hidden");
       return;
     }
@@ -2399,12 +2417,57 @@ async function initiateSendingJob({ type, recipients, senderIds, senderPasswords
     activeSessionId = data.session_id;
     logsTerminal.innerHTML += `<div class="text-emerald-400">Job started! Session ID: ${activeSessionId}</div>`;
 
+    // Persist newly created or edited campaign immediately upon sending
+    if (pendingCampaignItem && pendingCampaignItem.id === activeCampaignItemId) {
+      campaignItems.unshift(pendingCampaignItem);
+      pendingCampaignItem = null;
+    }
+    if (activeCampaignItemId) {
+      const campItem = campaignItems.find(c => c.id === activeCampaignItemId);
+      if (campItem) {
+        if (campaignName) campItem.name = campaignName;
+        campItem.subject = subject;
+        campItem.body = body;
+        campItem.signature = signature;
+        if (groupId) campItem.groupId = groupId;
+        if (groupName) campItem.groupName = groupName;
+        campItem.senderIds = [...senderIds];
+        campItem.attachments = Array.isArray(currentComposeAttachments) ? [...currentComposeAttachments] : [];
+        campItem.lastSessionId = activeSessionId;
+        campItem.isActive = true;
+        saveCampaignItemsToStorage();
+        renderCampaignItems();
+      }
+    }
+
     // Start Polling for Status
     pollSendingStatus(activeSessionId, recipients.length);
 
   } catch (err) {
     logsTerminal.innerHTML += `<div class="text-red-400">Request error: ${err.message}</div>`;
+    if (cancelBtn) cancelBtn.classList.add("hidden");
     closeBtn.classList.remove("hidden");
+  }
+}
+
+async function cancelActiveSending() {
+  if (!activeSessionId) return;
+  const cancelBtn = document.getElementById("send-progress-cancel-btn");
+  const progressSub = document.getElementById("send-progress-subtitle");
+  if (cancelBtn) {
+    cancelBtn.disabled = true;
+    cancelBtn.textContent = "Stopping...";
+  }
+  if (progressSub) {
+    progressSub.textContent = "Stopping dispatch immediately...";
+  }
+  try {
+    await fetch(`/api/send/cancel/${activeSessionId}`, {
+      method: "POST",
+      headers: getAuthHeaders()
+    });
+  } catch (err) {
+    console.error("Cancel error:", err);
   }
 }
 
@@ -2448,8 +2511,10 @@ function pollSendingStatus(sessionId, total) {
         logsTerminal.innerHTML = `<div class="text-rose-300">[ERROR] ${st.error}</div>`;
       }
 
-      if (st.status === "completed" || st.status === "partial" || st.status === "failed" || st.status === "error") {
+      if (st.status === "completed" || st.status === "partial" || st.status === "failed" || st.status === "error" || st.status === "cancelled") {
         clearInterval(activePollingInterval);
+        const cancelBtn = document.getElementById("send-progress-cancel-btn");
+        if (cancelBtn) cancelBtn.classList.add("hidden");
         closeBtn.classList.remove("hidden");
         loadDashboardData();
         loadSenders();
@@ -2544,16 +2609,17 @@ async function refreshMasterAll(btn) {
   }
 }
 
-async function refreshCampaignResults(btn) {
+async function runWithRefreshFeedback(btn, asyncFn, timeoutMs = 10000) {
   const icon = btn ? btn.querySelector("svg, i") : null;
   const label = btn ? btn.querySelector("span") : null;
+  const origLabel = label ? label.textContent : "";
   if (btn) btn.disabled = true;
   if (icon) icon.classList.add("animate-spin");
   if (label) label.textContent = "Refreshing...";
   try {
     await Promise.race([
-      Promise.all([loadDashboardData(), loadSenders(), loadCampaignResultsReplies()]),
-      new Promise(resolve => setTimeout(resolve, 5000))
+      Promise.resolve().then(() => asyncFn()),
+      new Promise(resolve => setTimeout(resolve, timeoutMs))
     ]);
   } catch (err) {
     console.error("Refresh failed:", err);
@@ -2561,9 +2627,22 @@ async function refreshCampaignResults(btn) {
     const iconEnd = btn ? btn.querySelector("svg, i") : icon;
     const labelEnd = btn ? btn.querySelector("span") : label;
     if (iconEnd) iconEnd.classList.remove("animate-spin");
-    if (labelEnd) labelEnd.textContent = "Refresh";
+    if (labelEnd && origLabel) labelEnd.textContent = origLabel;
     if (btn) btn.disabled = false;
   }
+}
+
+async function refreshCampaignResults(btn) {
+  return runWithRefreshFeedback(btn, async () => {
+    await Promise.all([
+      loadDashboardData(),
+      loadSenders(),
+      loadGroups(),
+      typeof loadCampaignItems === "function" ? loadCampaignItems() : Promise.resolve(),
+      loadCampaignResultsReplies(true),
+    ]);
+    if (typeof renderCampaignItems === "function") renderCampaignItems();
+  }, 8000);
 }
 
 let currentUsers = [];
@@ -2617,6 +2696,7 @@ function renderUsersTable() {
           </span>
         </td>
         <td class="px-4 py-2.5 text-right space-x-1.5 whitespace-nowrap">
+          ${isAdminUser ? '' : `<button type="button" onclick="openAssignUserGroupsModal('${u.id}')" class="px-2.5 py-1 bg-blue-50 hover:bg-blue-100 text-[#1b82e2] rounded-lg text-[11px] font-medium transition cursor-pointer">Assign Groups</button>`}
           <button type="button" onclick="openUserDetailsModal('${u.id}')" class="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg text-[11px] font-medium transition cursor-pointer">Details</button>
           <button type="button" onclick="openUserModal('${u.id}')" class="px-2.5 py-1 bg-slate-100 hover:bg-blue-50 text-slate-700 hover:text-[#2a94f4] rounded-lg text-[11px] font-medium transition cursor-pointer">Edit</button>
           ${isAdminUser ? '' : `<button type="button" onclick="deleteUserById('${u.id}')" class="px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-600 rounded-lg text-[11px] font-medium transition cursor-pointer">Delete</button>`}
@@ -2624,6 +2704,78 @@ function renderUsersTable() {
       </tr>
     `;
   }).join("");
+}
+
+async function openAssignUserGroupsModal(userId) {
+  const user = (currentUsers || []).find(u => u.id === userId);
+  if (!user) return;
+  document.getElementById("assign-ug-user-id").value = user.id;
+  document.getElementById("assign-ug-user-label").textContent = `Assign Contact Groups for ${user.full_name || user.username} (@${user.username})`;
+  const listEl = document.getElementById("assign-ug-groups-list");
+  const modal = document.getElementById("modal-assign-user-groups");
+  if (listEl) listEl.innerHTML = `<div class="py-4 text-center text-slate-400">Loading groups...</div>`;
+  if (modal) {
+    modal.classList.remove("hidden");
+    if (bodyEl) bodyEl.scrollTop = 0;
+    refreshIcons(modal);
+  }
+  try {
+    const res = await fetch("/api/groups", { headers: getAuthHeaders() });
+    const groups = res.ok ? await res.json() : (allGroups || []);
+    const unameL = (user.username || "").trim().toLowerCase();
+    if (!groups || groups.length === 0) {
+      if (listEl) listEl.innerHTML = `<div class="py-4 text-center text-slate-400">No contact groups available.</div>`;
+      return;
+    }
+    if (listEl) {
+      listEl.innerHTML = groups.map(g => {
+        const isOwner = (g.created_by || "admin").trim().toLowerCase() === unameL;
+        const isAssigned = (g.assigned_users || []).some(au => String(au).trim().toLowerCase() === unameL);
+        return `
+          <label class="flex items-center justify-between p-2.5 rounded-xl border border-slate-200 hover:bg-blue-50/50 cursor-pointer">
+            <div class="flex items-center space-x-2.5 min-w-0">
+              <input type="checkbox" class="assign-ug-check rounded text-[#2a94f4]" value="${escapeHtml(g.id)}" ${(isAssigned || isOwner) ? "checked" : ""} ${isOwner ? "disabled" : ""}>
+              <div class="min-w-0">
+                <div class="font-semibold text-slate-800 truncate">${escapeHtml(g.name || g.id)}</div>
+                <div class="text-[10px] text-slate-500">${g.contact_count ?? (g.contacts ? g.contacts.length : 0)} contacts · Owner: ${escapeHtml(g.created_by || "Admin")}${isOwner ? " (Own group)" : ""}</div>
+              </div>
+            </div>
+          </label>
+        `;
+      }).join("");
+    }
+  } catch (err) {
+    if (listEl) listEl.innerHTML = `<div class="py-4 text-center text-rose-500">Failed to load groups: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function closeAssignUserGroupsModal() {
+  const modal = document.getElementById("modal-assign-user-groups");
+  if (modal) modal.classList.add("hidden");
+}
+
+async function saveUserGroupAssignments() {
+  const userId = document.getElementById("assign-ug-user-id")?.value;
+  const btn = document.getElementById("assign-ug-save-btn");
+  if (!userId) return;
+  const groupIds = Array.from(document.querySelectorAll(".assign-ug-check:checked:not(:disabled)")).map(cb => cb.value);
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch(`/api/users/${userId}/groups`, {
+      method: "PUT",
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ group_ids: groupIds })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Failed to assign groups.");
+    closeAssignUserGroupsModal();
+    await loadGroups();
+    if (typeof loadUsers === "function") await loadUsers();
+  } catch (err) {
+    alert(err.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 let currentDetailsUserId = null;
@@ -2898,6 +3050,16 @@ async function saveUserForm() {
     alert("Password is required for a new user.");
     return;
   }
+  if (!id || password) {
+    const pw = password.trim();
+    const upperCount = (pw.match(/[A-Z]/g) || []).length;
+    const hasDigit = /\d/.test(pw);
+    const hasSpecial = /[^A-Za-z0-9\s]/.test(pw);
+    if (pw.length < 8 || upperCount < 2 || !hasDigit || !hasSpecial) {
+      alert("Password must be at least 8 characters and include at least 2 capital letters, digits, and 1 special character.");
+      return;
+    }
+  }
 
   const payload = { username, full_name, email, role, is_active };
   if (password) payload.password = password;
@@ -3011,13 +3173,14 @@ function renderMasterOverview(data) {
     const senders = data.senders || [];
     sendersBody.innerHTML = senders.length ? senders.map(snd => {
       const sent = snd.sent_today || 0;
-      const max = snd.max_emails || 200;
-      const full = sent >= max;
+      const max = snd.max_emails ?? 200;
+      const isUnlimited = Number(max) === 0;
+      const full = !isUnlimited && sent >= max;
       return `
         <tr class="hover:bg-gray-50">
           <td class="px-3 py-2 font-mono text-gray-800">${snd.email}</td>
           <td class="px-3 py-2 text-gray-500">${snd.smtp_server}:${snd.smtp_port}</td>
-          <td class="px-3 py-2 text-center font-semibold">${sent} / ${max}</td>
+          <td class="px-3 py-2 text-center font-semibold">${sent} / ${isUnlimited ? '∞' : max}</td>
           <td class="px-3 py-2 text-center">
             <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${full ? 'bg-rose-100 text-rose-800' : 'bg-emerald-100 text-emerald-800'}">${full ? 'LIMIT' : 'ACTIVE'}</span>
           </td>
@@ -3445,8 +3608,68 @@ function downloadCurrentSessionCSV() {
   }
 }
 
-function downloadSessionLogCSV(sessionId) {
-  window.open(`/api/dashboard/sessions/${sessionId}/export`, "_blank");
+async function downloadSessionLogCSV(sessionId) {
+  try {
+    const res = await fetch(`/api/dashboard/sessions/${sessionId}/export`, {
+      method: "GET",
+      headers: getAuthHeaders()
+    });
+    if (!res.ok) {
+      let msg = `Download failed (${res.status})`;
+      try {
+        const err = await res.json();
+        if (err && err.detail) msg = err.detail;
+      } catch (e) {}
+      alert(msg);
+      return;
+    }
+    const blob = await res.blob();
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `campaign_${sessionId}_log.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => window.URL.revokeObjectURL(url), 1000);
+  } catch (err) {
+    alert("Failed to download CSV: " + err.message);
+  }
+}
+
+async function resumeSessionById(sessionId) {
+  if (!(await showCustomConfirm("Resume sending to all remaining unsent recipients in this session?", "RESUME DISPATCH?", "RESUME"))) return;
+  try {
+    const res = await fetch(`/api/sessions/${sessionId}/resume`, {
+      method: "POST",
+      headers: getAuthHeaders()
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      alert(data.detail || "Unable to resume session.");
+      return;
+    }
+    activeSessionId = data.session_id;
+    const modal = document.getElementById("modal-sending-progress");
+    const progressBar = document.getElementById("send-progress-bar");
+    const counter = document.getElementById("send-progress-counter");
+    const logsTerminal = document.getElementById("send-progress-logs");
+    const closeBtn = document.getElementById("send-progress-close-btn");
+    const cancelBtn = document.getElementById("send-progress-cancel-btn");
+    if (modal) modal.classList.remove("hidden");
+    if (closeBtn) closeBtn.classList.add("hidden");
+    if (cancelBtn) {
+      cancelBtn.classList.remove("hidden");
+      cancelBtn.disabled = false;
+      cancelBtn.textContent = "Cancel Progress";
+    }
+    if (progressBar) progressBar.style.width = "0%";
+    if (counter) counter.textContent = `0 / ${data.remaining_recipients || 0}`;
+    if (logsTerminal) logsTerminal.innerHTML = `<div class="text-emerald-400">Resumed! Session ID: ${escapeHtml(data.session_id)}</div>`;
+    pollSendingStatus(data.session_id, data.remaining_recipients || 0);
+  } catch (err) {
+    alert("Error resuming session: " + err.message);
+  }
 }
 
 async function deleteSessionById(sessionId) {
@@ -4026,7 +4249,13 @@ function renderGroupCards(groupsOverride = null, isFiltered = false) {
           <i data-lucide="send" class="w-3 h-3"></i>
           <span>Send to Group</span>
         </button>
-        <button onclick="deleteGroupById('${g.id}')" class="text-red-500 hover:text-red-700 text-[11px]">Delete</button>
+        <div class="flex items-center space-x-3">
+          <button onclick="openEditGroupModal('${g.id}')" class="text-slate-600 hover:text-[#1b82e2] font-semibold text-[11px] flex items-center space-x-1 cursor-pointer">
+            <i data-lucide="pencil" class="w-3 h-3"></i>
+            <span>Edit</span>
+          </button>
+          <button onclick="deleteGroupById('${g.id}')" class="text-red-500 hover:text-red-700 text-[11px] cursor-pointer">Delete</button>
+        </div>
       </div>
     `;
     container.appendChild(card);
@@ -4080,6 +4309,176 @@ async function deleteGroupById(groupId) {
     }
   } catch (err) {
     alert("Error deleting group: " + err.message);
+  }
+}
+
+let _editingGroupContacts = [];
+
+function openEditGroupModal(groupId) {
+  const group = (allGroups || []).find(g => g.id === groupId);
+  if (!group) return;
+  document.getElementById("edit-group-id").value = group.id;
+  document.getElementById("edit-group-name").value = group.name || "";
+  document.getElementById("edit-group-add-email").value = "";
+  document.getElementById("edit-group-add-first").value = "";
+  document.getElementById("edit-group-add-last").value = "";
+  document.getElementById("edit-group-add-company").value = "";
+  document.getElementById("edit-group-bulk-emails").value = "";
+  document.getElementById("edit-group-add-msg").textContent = "";
+  _editingGroupContacts = (group.contacts || []).map(c => ({ ...c }));
+  renderEditGroupContactsList();
+  const modal = document.getElementById("edit-group-modal");
+  if (modal) {
+    modal.classList.remove("hidden");
+    if (bodyEl) bodyEl.scrollTop = 0;
+    refreshIcons(modal);
+  }
+}
+
+function closeEditGroupModal() {
+  const modal = document.getElementById("edit-group-modal");
+  if (modal) modal.classList.add("hidden");
+  _editingGroupContacts = [];
+}
+
+function renderEditGroupContactsList() {
+  const listEl = document.getElementById("edit-group-contacts-list");
+  const countEl = document.getElementById("edit-group-contacts-count");
+  if (countEl) countEl.textContent = String(_editingGroupContacts.length);
+  if (!listEl) return;
+  if (_editingGroupContacts.length === 0) {
+    listEl.innerHTML = `<div class="p-4 text-center text-slate-400 text-xs">No contacts in this group yet. Add email IDs above.</div>`;
+    return;
+  }
+  listEl.innerHTML = _editingGroupContacts.map((c, idx) => {
+    const fullName = [c.first_name, c.last_name].filter(Boolean).join(" ");
+    const sub = [fullName, c.company_name].filter(Boolean).join(" · ");
+    return `
+      <div class="px-3 py-2 flex items-center justify-between hover:bg-slate-50">
+        <div class="min-w-0 pr-2">
+          <div class="font-mono text-xs text-slate-900 truncate">${escapeHtml(c.email || "")}</div>
+          ${sub ? `<div class="text-[11px] text-slate-500 truncate">${escapeHtml(sub)}</div>` : ""}
+        </div>
+        <button type="button" onclick="removeContactFromEditGroup(${idx})" class="text-rose-500 hover:text-rose-700 text-[11px] font-semibold flex-shrink-0 cursor-pointer">Remove</button>
+      </div>
+    `;
+  }).join("");
+}
+
+function addContactToEditGroup() {
+  const emailEl = document.getElementById("edit-group-add-email");
+  const firstEl = document.getElementById("edit-group-add-first");
+  const lastEl = document.getElementById("edit-group-add-last");
+  const compEl = document.getElementById("edit-group-add-company");
+  const msgEl = document.getElementById("edit-group-add-msg");
+
+  const email = (emailEl?.value || "").trim().toLowerCase();
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    if (msgEl) {
+      msgEl.textContent = "Please enter a valid email address.";
+      msgEl.className = "text-[11px] text-rose-600";
+    }
+    return;
+  }
+  if (_editingGroupContacts.some(c => (c.email || "").trim().toLowerCase() === email)) {
+    if (msgEl) {
+      msgEl.textContent = "This email is already in the group.";
+      msgEl.className = "text-[11px] text-amber-600";
+    }
+    return;
+  }
+  _editingGroupContacts.push({
+    email,
+    first_name: (firstEl?.value || "").trim(),
+    last_name: (lastEl?.value || "").trim(),
+    company_name: (compEl?.value || "").trim(),
+    job_title: "",
+    website: ""
+  });
+  if (emailEl) emailEl.value = "";
+  if (firstEl) firstEl.value = "";
+  if (lastEl) lastEl.value = "";
+  if (compEl) compEl.value = "";
+  if (msgEl) {
+    msgEl.textContent = `Added ${email}`;
+    msgEl.className = "text-[11px] text-emerald-600";
+  }
+  renderEditGroupContactsList();
+}
+
+function addBulkEmailsToEditGroup() {
+  const bulkEl = document.getElementById("edit-group-bulk-emails");
+  const msgEl = document.getElementById("edit-group-add-msg");
+  const raw = bulkEl?.value || "";
+  const tokens = raw.split(/[\s,;]+/).map(s => s.trim().toLowerCase()).filter(Boolean);
+  const existing = new Set(_editingGroupContacts.map(c => (c.email || "").trim().toLowerCase()));
+  let added = 0;
+  let skipped = 0;
+  tokens.forEach(email => {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || existing.has(email)) {
+      skipped++;
+      return;
+    }
+    existing.add(email);
+    _editingGroupContacts.push({
+      email,
+      first_name: "",
+      last_name: "",
+      company_name: "",
+      job_title: "",
+      website: ""
+    });
+    added++;
+  });
+  if (bulkEl && added > 0) bulkEl.value = "";
+  if (msgEl) {
+    msgEl.textContent = `Added ${added} email(s)` + (skipped > 0 ? ` (${skipped} invalid/duplicate skipped)` : "");
+    msgEl.className = added > 0 ? "text-[11px] text-emerald-600" : "text-[11px] text-amber-600";
+  }
+  renderEditGroupContactsList();
+}
+
+function removeContactFromEditGroup(idx) {
+  if (idx < 0 || idx >= _editingGroupContacts.length) return;
+  _editingGroupContacts.splice(idx, 1);
+  renderEditGroupContactsList();
+}
+
+async function saveEditGroupChanges() {
+  const groupId = document.getElementById("edit-group-id")?.value;
+  const name = (document.getElementById("edit-group-name")?.value || "").trim();
+  const msgEl = document.getElementById("edit-group-add-msg");
+  const btn = document.getElementById("edit-group-save-btn");
+  if (!groupId || !name) {
+    if (msgEl) {
+      msgEl.textContent = "Group name is required.";
+      msgEl.className = "text-[11px] text-rose-600";
+    }
+    return;
+  }
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch(`/api/groups/${groupId}`, {
+      method: "PUT",
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ name, contacts: _editingGroupContacts })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.detail || "Failed to update group.");
+    }
+    closeEditGroupModal();
+    await loadGroups();
+    renderGroupContactsTable(data.group?.contacts || _editingGroupContacts);
+  } catch (err) {
+    if (msgEl) {
+      msgEl.textContent = err.message;
+      msgEl.className = "text-[11px] text-rose-600";
+    } else {
+      alert(err.message);
+    }
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -4254,8 +4653,16 @@ async function handleCsvFileSelected(fileInput) {
     }
 
     uploadedCsvData = data;
-    status.textContent = `Loaded ${data.total_rows} rows from ${file.name}.`;
-    document.getElementById("mapping-rows-count").textContent = `${data.total_rows} contacts detected`;
+    const inFileDup = Number(data.in_file_duplicates || 0);
+    const prevDup = Number(data.existing_duplicates || 0);
+    const supFiltered = Number(data.suppressed_filtered || 0);
+    const dupNotes = [];
+    if (inFileDup > 0) dupNotes.push(`${inFileDup} duplicate(s) in file removed`);
+    if (prevDup > 0) dupNotes.push(`${prevDup} already in previous groups filtered`);
+    if (supFiltered > 0) dupNotes.push(`${supFiltered} bounced/invalid/unsubscribed filtered`);
+    const dupSuffix = dupNotes.length ? ` (${dupNotes.join(", ")})` : "";
+    status.textContent = `Loaded ${data.total_rows} unique new rows from ${file.name}${dupSuffix}.`;
+    document.getElementById("mapping-rows-count").textContent = `${data.total_rows} unique new contacts${dupSuffix}`;
     renderMappingDropdowns(data.columns, data.preview_rows);
     document.getElementById("mapping-fields-section").classList.remove("hidden");
     updateSaveMappedGroupBtnState();
@@ -4360,12 +4767,17 @@ async function saveMappedGroup() {
 
   const hasCsv = !!(uploadedCsvData && Array.isArray(uploadedCsvData.all_rows) && uploadedCsvData.all_rows.length > 0);
   if (!hasCsv && combinedContacts.length === 0) {
-    alert("Please add at least one recipient or upload a CSV/Excel file.");
+    if (uploadedCsvData && Number(uploadedCsvData.raw_total_rows || 0) > 0) {
+      alert(`All ${uploadedCsvData.raw_total_rows} emails in the uploaded file were duplicates or already exist in previous groups.`);
+    } else {
+      alert("Please add at least one recipient or upload a CSV/Excel file.");
+    }
     return;
   }
 
+  let field_mapping = null;
   if (hasCsv) {
-    const field_mapping = {};
+    field_mapping = {};
     let hasEmail = false;
     TOOL_TARGET_FIELDS.forEach(tf => {
       const sel = document.getElementById(`map-select-${tf.field}`);
@@ -4378,17 +4790,19 @@ async function saveMappedGroup() {
       alert("Please map at least one CSV column to the required 'email' field.");
       return;
     }
-    for (const row of uploadedCsvData.all_rows) {
-      const contact = {};
-      for (const [csvCol, toolField] of Object.entries(field_mapping)) {
-        if (!toolField || toolField === "ignore") continue;
-        contact[toolField.toLowerCase()] = String(row[csvCol] ?? "").trim();
+    if (!uploadedCsvData.upload_id) {
+      for (const row of uploadedCsvData.all_rows) {
+        const contact = {};
+        for (const [csvCol, toolField] of Object.entries(field_mapping)) {
+          if (!toolField || toolField === "ignore") continue;
+          contact[toolField.toLowerCase()] = String(row[csvCol] ?? "").trim();
+        }
+        if (contact.email) combinedContacts.push(contact);
       }
-      if (contact.email) combinedContacts.push(contact);
     }
   }
 
-  if (combinedContacts.length === 0) {
+  if (!hasCsv && combinedContacts.length === 0) {
     alert("No contacts with valid email addresses found.");
     return;
   }
@@ -4398,13 +4812,21 @@ async function saveMappedGroup() {
   btn.innerHTML = `<span class="animate-spin mr-1">⌛</span> Saving Group...`;
 
   try {
-    const res = await fetch("/api/groups", {
+    const useStagedUpload = !!(hasCsv && uploadedCsvData.upload_id && field_mapping);
+    const res = await fetch(useStagedUpload ? "/api/contacts/import-mapped" : "/api/groups", {
       method: "POST",
       headers: getAuthHeaders(),
-      body: JSON.stringify({
-        name: groupName,
-        contacts: combinedContacts
-      })
+      body: JSON.stringify(useStagedUpload
+        ? {
+            group_name: groupName,
+            field_mapping,
+            upload_id: uploadedCsvData.upload_id,
+            manual_contacts: combinedContacts
+          }
+        : {
+            name: groupName,
+            contacts: combinedContacts
+          })
     });
     const data = await res.json();
     if (res.ok && data.success && data.group) {
@@ -4537,15 +4959,41 @@ async function openFollowUpModal(sessionId) {
 
     document.getElementById("follow-up-parent-id").value = s.id;
     document.getElementById("follow-up-subtitle").textContent = `Follow up with contacts from "${s.name || s.id}" (${s.created_at ? s.created_at.slice(0, 10) : ''})`;
-    document.getElementById("follow-up-delivered-count").textContent = s.sent_count || 0;
-    document.getElementById("follow-up-total-count").textContent = s.total_recipients || 0;
+    const sentCnt = Number(s.sent_count || 0);
+    const totalCnt = Number(s.total_recipients || 0);
+    const unsentCnt = Math.max(0, totalCnt - sentCnt);
+    document.getElementById("follow-up-delivered-count").textContent = sentCnt;
+    const unsentEl = document.getElementById("follow-up-unsent-count");
+    if (unsentEl) unsentEl.textContent = unsentCnt;
+    document.getElementById("follow-up-total-count").textContent = totalCnt;
+
+    // Default audience: if 0 delivered and unsent > 0, default to unsent_only
+    const audienceRadios = document.getElementsByName("follow-up-audience");
+    const defaultAud = sentCnt === 0 && unsentCnt > 0 ? "unsent_only" : "sent_only";
+    for (const r of audienceRadios) {
+      r.checked = r.value === defaultAud;
+    }
+
+    const exclRep = document.getElementById("follow-up-exclude-replied");
+    if (exclRep) exclRep.checked = true;
+
+    // Populate sender dropdown, pre-selecting parent session's sender_email if found
+    const senderSel = document.getElementById("follow-up-sender-select");
+    if (senderSel) {
+      const senders = Array.isArray(currentSenders) ? currentSenders : [];
+      senderSel.innerHTML = `<option value="">All Active Accounts (Rotate)</option>` +
+        senders.map(snd => `<option value="${escapeHtml(snd.id)}">${escapeHtml(snd.display_name ? `${snd.display_name} (${snd.email})` : snd.email)}</option>`).join("");
+      const matchSnd = senders.find(snd => s.sender_email && (snd.email || "").toLowerCase() === s.sender_email.toLowerCase());
+      if (matchSnd) senderSel.value = matchSnd.id;
+    }
 
     // Pre-fill follow-up subject
     const origSub = s.subject || "our previous email";
     document.getElementById("follow-up-subject").value = origSub.toLowerCase().startsWith("re:") ? origSub : `Re: ${origSub}`;
 
     // Pre-fill body
-    document.getElementById("follow-up-body").value = `Hi {first_name},\n\nI wanted to quickly follow up on my previous note regarding {company_name}.\n\nWould you have 5 to 10 minutes available this week for a brief conversation?\n\nBest Regards,\nHarshit\nProfilent`;
+    const senderSig = (currentSenders || []).find(snd => s.sender_email && (snd.email || "").toLowerCase() === s.sender_email.toLowerCase())?.signature || "";
+    document.getElementById("follow-up-body").value = `Hi {first_name},\n\nI wanted to quickly follow up on my previous note regarding {company_name}.\n\nWould you have 5 to 10 minutes available this week for a brief conversation?${senderSig ? `\n\n${senderSig}` : ""}`;
 
     document.getElementById("follow-up-timing").value = "now";
     document.getElementById("follow-up-schedule-row").classList.add("hidden");
@@ -4559,6 +5007,15 @@ async function openFollowUpModal(sessionId) {
   } catch (err) {
     alert("Error loading session for follow-up: " + err.message);
   }
+}
+
+function insertFollowUpTag(field, tag) {
+  const el = document.getElementById(field === "subject" ? "follow-up-subject" : "follow-up-body");
+  if (!el) return;
+  const start = typeof el.selectionStart === "number" ? el.selectionStart : el.value.length;
+  const end = typeof el.selectionEnd === "number" ? el.selectionEnd : el.value.length;
+  el.setRangeText(tag, start, end, "end");
+  el.focus();
 }
 
 function closeFollowUpModal() {
@@ -4637,6 +5094,13 @@ async function dispatchFollowUpAction() {
     return;
   }
 
+  const selectedSenderId = document.getElementById("follow-up-sender-select")?.value || "";
+  const sender_ids = selectedSenderId ? [selectedSenderId] : [];
+  const exclude_replied = !!document.getElementById("follow-up-exclude-replied")?.checked;
+  const track_opens = !!document.getElementById("follow-up-track-opens")?.checked;
+  const track_clicks = !!document.getElementById("follow-up-track-clicks")?.checked;
+  const business_hours_only = !!document.getElementById("follow-up-business-hours")?.checked;
+
   const btn = document.getElementById("btn-dispatch-follow-up");
   btn.disabled = true;
 
@@ -4648,8 +5112,13 @@ async function dispatchFollowUpAction() {
         parent_session_id: parentId,
         subject,
         body,
+        sender_ids,
         pause_seconds,
         send_to,
+        exclude_replied,
+        track_opens,
+        track_clicks,
+        business_hours_only,
         schedule,
         scheduled_time,
         timezone
@@ -5059,7 +5528,7 @@ function goToComposeStep(step) {
         return `<div class="bg-white border border-slate-200/90 rounded-xl overflow-hidden shadow-2xs text-[11px] flex flex-col">
           <div class="px-2.5 py-1.5 border-b ${headerBg} flex items-center justify-between gap-1">
             <span class="font-bold text-slate-800 uppercase text-[10px] tracking-wide truncate">Account ${idx + 1}</span>
-            <span class="text-[10px] font-semibold px-1.5 py-0.2 rounded-full bg-white text-slate-600 border border-slate-200/80 flex-shrink-0">${s.sent_today || 0}/${s.max_emails || 200}</span>
+            <span class="text-[10px] font-semibold px-1.5 py-0.2 rounded-full bg-white text-slate-600 border border-slate-200/80 flex-shrink-0">${s.sent_today || 0}/${Number(s.max_emails) === 0 ? '∞' : (s.max_emails || 200)}</span>
           </div>
           <div class="p-2 space-y-1.5 flex-1">
             <div class="bg-slate-50/80 border border-slate-200/60 rounded-lg px-2 py-1">
@@ -5165,7 +5634,128 @@ function editCampaignName(id, event) {
   notifyMasterDashboard(`Renamed campaign to "${trimmed}"`, { blink: false });
 }
 
-function closeCampaignComposeModal() {
+let _bypassCampaignLeaveGuard = false;
+let _pendingCampaignLeaveAction = null;
+
+function isCreatingCampaignActive() {
+  const host = document.getElementById("inline-campaign-compose-host");
+  const modal = document.getElementById("modal-campaign-compose");
+  const isComposerOpen = !!(host && !host.classList.contains("hidden") && modal && !modal.classList.contains("hidden"));
+  return isComposerOpen && !!(pendingCampaignItem && pendingCampaignItem.id === activeCampaignItemId);
+}
+
+function savePendingCampaignDraft() {
+  if (!pendingCampaignItem) return;
+  const nameVal = (document.getElementById("sidebar-campaign-name")?.value || "").trim();
+  const subjVal = document.getElementById("compose-subject")?.value;
+  const bodyVal = typeof getComposeBodyValue === "function" ? getComposeBodyValue() : (document.getElementById("compose-body")?.value || "");
+  const sigVal = document.getElementById("compose-signature")?.value;
+
+  if (nameVal) pendingCampaignItem.name = nameVal;
+  if (subjVal !== undefined) pendingCampaignItem.subject = subjVal;
+  if (bodyVal !== undefined) pendingCampaignItem.body = bodyVal;
+  if (sigVal !== undefined) pendingCampaignItem.signature = sigVal;
+
+  const groupSel = document.getElementById("compose-group-select");
+  if (groupSel && groupSel.value) {
+    const grp = (allGroups || []).find(g => g.id === groupSel.value);
+    pendingCampaignItem.groupId = groupSel.value;
+    if (grp) pendingCampaignItem.groupName = grp.name;
+  }
+  pendingCampaignItem.senderIds = Array.from(document.querySelectorAll(".compose-sender-check:checked:not(:disabled)")).map(cb => cb.value);
+  if (typeof currentComposeAttachments !== "undefined" && Array.isArray(currentComposeAttachments)) {
+    pendingCampaignItem.attachments = [...currentComposeAttachments];
+  }
+
+  if (!campaignItems.some(c => c.id === pendingCampaignItem.id)) {
+    campaignItems.unshift(pendingCampaignItem);
+  }
+  activeCampaignItemId = pendingCampaignItem.id;
+  pendingCampaignItem = null;
+  saveCampaignItemsToStorage();
+  renderCampaignItems();
+}
+
+function promptUnsavedCampaignGuard(onProceed) {
+  _pendingCampaignLeaveAction = typeof onProceed === "function" ? onProceed : null;
+  const modal = document.getElementById("campaign-unsaved-modal");
+  if (modal) {
+    modal.classList.remove("hidden");
+    if (bodyEl) bodyEl.scrollTop = 0;
+    refreshIcons(modal);
+  }
+}
+
+function resolveUnsavedCampaignGuard(action) {
+  const modal = document.getElementById("campaign-unsaved-modal");
+  if (modal) modal.classList.add("hidden");
+  const nextAction = _pendingCampaignLeaveAction;
+  _pendingCampaignLeaveAction = null;
+
+  if (action === "cancel") {
+    return;
+  }
+
+  _bypassCampaignLeaveGuard = true;
+  try {
+    if (action === "save") {
+      savePendingCampaignDraft();
+      closeCampaignComposeModal(true);
+    } else if (action === "discard") {
+      if (pendingCampaignItem && pendingCampaignItem.id === activeCampaignItemId) {
+        pendingCampaignItem = null;
+        activeCampaignItemId = null;
+      }
+      closeCampaignComposeModal(true);
+    }
+    if (typeof nextAction === "function") {
+      nextAction();
+    }
+  } finally {
+    _bypassCampaignLeaveGuard = false;
+  }
+}
+
+document.addEventListener("click", (e) => {
+  if (_bypassCampaignLeaveGuard || !isCreatingCampaignActive()) return;
+  const target = e.target;
+  if (!target || typeof target.closest !== "function") return;
+  if (
+    target.closest("#inline-campaign-compose-host") ||
+    target.closest("#modal-campaign-compose") ||
+    target.closest("#campaign-unsaved-modal") ||
+    target.closest("#custom-dialog-modal") ||
+    target.closest("#modal-csv-mapping") ||
+    target.closest("#edit-group-modal") ||
+    target.closest("#modal-ai-draft") ||
+    target.closest("#modal-templates") ||
+    target.closest("#modal-user-guide") ||
+    target.closest("#modal-database") ||
+    target.closest("#modal-auth") ||
+    target.closest("#modal-sender-password") ||
+    target.closest("#master-group-log-modal")
+  ) {
+    return;
+  }
+  const clickable = target.closest("button, a, [onclick], [role='button']");
+  if (!clickable) return;
+  e.preventDefault();
+  e.stopPropagation();
+  promptUnsavedCampaignGuard(() => {
+    _bypassCampaignLeaveGuard = true;
+    try {
+      clickable.click();
+    } finally {
+      _bypassCampaignLeaveGuard = false;
+    }
+  });
+}, true);
+
+function closeCampaignComposeModal(forceBypass = false) {
+  if (!forceBypass && !_bypassCampaignLeaveGuard && isCreatingCampaignActive()) {
+    promptUnsavedCampaignGuard(() => closeCampaignComposeModal(true));
+    return;
+  }
   const modal = document.getElementById("modal-campaign-compose");
   const host = document.getElementById("inline-campaign-compose-host");
   const listView = document.getElementById("campaign-list-view");
@@ -5193,47 +5783,262 @@ async function deleteCampaignItem(id, event) {
   notifyMasterDashboard(`Deleted ${label}`, { blink: false });
 }
 
-function showCampaignDetailsAlert(campaignId, event) {
-  if (event && event.target && event.target.closest("button")) return;
+function showGroupDetailsModal(groupId, groupName, event) {
+  if (event) event.stopPropagation();
+  const list = Array.isArray(allGroups) ? allGroups : [];
+  const grp = list.find(g => groupId && g.id === groupId) || list.find(g => groupName && (g.name || "").toLowerCase() === groupName.toLowerCase());
+  if (!grp) {
+    openGroupInContactsCsv(groupId || "", groupName || "", event);
+    return;
+  }
+  const modal = document.getElementById("campaign-group-details-modal");
+  const titleEl = document.getElementById("cg-details-title");
+  const metaEl = document.getElementById("cg-details-meta");
+  const sumEl = document.getElementById("cg-details-summary");
+  const tbody = document.getElementById("cg-details-tbody");
+  const openBtn = document.getElementById("cg-details-open-page-btn");
+  const contacts = Array.isArray(grp.contacts) ? grp.contacts : [];
+
+  if (titleEl) titleEl.textContent = grp.name || "Contact Group";
+  if (metaEl) metaEl.textContent = `${contacts.length} contact(s) · Created ${grp.created_at ? grp.created_at.slice(0, 10) : "-"}`;
+  if (sumEl) {
+    sumEl.innerHTML = `
+      <div class="p-2.5 rounded-xl bg-blue-50/70 border border-blue-100">
+        <div class="text-[10px] text-slate-500 uppercase font-semibold">Contacts</div>
+        <div class="text-sm font-bold text-[#1b82e2]">${contacts.length}</div>
+      </div>
+      <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200/80">
+        <div class="text-[10px] text-slate-500 uppercase font-semibold">Created</div>
+        <div class="text-xs font-semibold text-slate-800">${escapeHtml(grp.created_at ? grp.created_at.slice(0, 10) : "-")}</div>
+      </div>
+      <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200/80">
+        <div class="text-[10px] text-slate-500 uppercase font-semibold">Last Sent</div>
+        <div class="text-xs font-semibold text-slate-800 truncate">${escapeHtml(grp.last_sent_at || "Never")}</div>
+      </div>
+    `;
+  }
+  if (tbody) {
+    if (contacts.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="3" class="px-3 py-5 text-center text-slate-400">No contacts in this group.</td></tr>`;
+    } else {
+      tbody.innerHTML = contacts.map(c => {
+        const fullName = [c.first_name, c.last_name].filter(Boolean).join(" ") || "-";
+        return `
+          <tr class="hover:bg-slate-50">
+            <td class="px-3 py-2 font-mono text-slate-900">${escapeHtml(c.email || "")}</td>
+            <td class="px-3 py-2 text-slate-700">${escapeHtml(fullName)}</td>
+            <td class="px-3 py-2 text-slate-600">${escapeHtml(c.company_name || "-")}</td>
+          </tr>
+        `;
+      }).join("");
+    }
+  }
+  if (openBtn) {
+    openBtn.onclick = () => {
+      closeGroupDetailsModal();
+      openGroupInContactsCsv(grp.id, grp.name);
+    };
+  }
+  if (modal) {
+    modal.classList.remove("hidden");
+    if (bodyEl) bodyEl.scrollTop = 0;
+    refreshIcons(modal);
+  }
+}
+
+function closeGroupDetailsModal() {
+  const modal = document.getElementById("campaign-group-details-modal");
+  if (modal) modal.classList.add("hidden");
+}
+
+function closeCampaignFullDetailsModal() {
+  const modal = document.getElementById("campaign-full-details-modal");
+  if (modal) modal.classList.add("hidden");
+}
+
+function showCampaignDetailsAlert(campaignId, event, fromActionBtn = false) {
+  if (!fromActionBtn && event && event.target && event.target.closest("button")) return;
+  if (fromActionBtn && event) event.stopPropagation();
   const c = campaignItems.find(x => x.id === campaignId);
   if (!c) return;
-  const grp = (allGroups || []).find(g => g.id === (c.groupId || c.group_id));
-  const senderIds = Array.isArray(c.senderIds) ? c.senderIds : (Array.isArray(c.sender_ids) ? c.sender_ids : []);
+
+  const sessions = Array.isArray(lastCampaignResultsSessions) ? lastCampaignResultsSessions : [];
+  const campNameLower = (c.name || "").trim().toLowerCase();
+  const matching = sessions.filter(s => ((s.campaign_name || s.name || "").trim().toLowerCase()) === campNameLower || (c.lastSessionId && s.id === c.lastSessionId) || (c.last_session_id && s.id === c.last_session_id));
+  const latestSess = matching[0] || null;
+
+  const targetGroupId = c.groupId || c.group_id || (latestSess && latestSess.group_id) || "";
+  const targetGroupName = c.groupName || c.group_name || (latestSess && latestSess.group_name) || "";
+  const grp = (allGroups || []).find(g => targetGroupId && g.id === targetGroupId)
+    || (allGroups || []).find(g => targetGroupName && (g.name || "").trim().toLowerCase() === targetGroupName.trim().toLowerCase())
+    || null;
+
+  const senderIds = Array.isArray(c.senderIds) && c.senderIds.length
+    ? c.senderIds
+    : (Array.isArray(c.sender_ids) ? c.sender_ids : []);
   const senderNames = senderIds
     .map(id => {
       const s = (currentSenders || []).find(x => x.id === id);
       return s ? (s.display_name ? `${s.display_name} (${s.email})` : s.email) : id;
     })
     .filter(Boolean);
-  const sessions = Array.isArray(lastCampaignResultsSessions) ? lastCampaignResultsSessions : [];
-  const matching = sessions.filter(s => (s.name || "").trim().toLowerCase() === (c.name || "").trim().toLowerCase());
+  if (senderNames.length === 0 && latestSess && latestSess.sender_email) {
+    senderNames.push(latestSess.sender_email);
+  }
+
   const totalSent = matching.reduce((acc, s) => acc + (s.sent_count || 0), 0);
+  const totalFailed = matching.reduce((acc, s) => acc + (s.failed_count || 0), 0);
   const totalRec = matching.reduce((acc, s) => acc + (s.total_recipients || 0), 0);
+  const allSessEmails = Array.from(new Set(matching.flatMap(s => Array.isArray(s.recipient_emails) ? s.recipient_emails : [])));
+  const repliedList = allSessEmails.filter(em => repliedEmailSet && repliedEmailSet.has((em || "").trim().toLowerCase()));
+
   const plainBody = String(c.body || "")
     .replace(/<br\s*\/?>/gi, "\n")
     .replace(/<\/(p|div|li)>/gi, "\n")
     .replace(/<[^>]+>/g, "")
     .trim();
-  const bodySnippet = plainBody ? (plainBody.length > 220 ? plainBody.slice(0, 220) + "..." : plainBody) : "No message drafted yet.";
+  const atts = Array.isArray(c.attachments) && c.attachments.length
+    ? c.attachments.map(a => a.filename || a.name || "file")
+    : [];
+  const followups = Array.isArray(c.followup_steps) ? c.followup_steps : [];
+  const groupCount = grp ? (grp.contact_count ?? (grp.contacts ? grp.contacts.length : 0)) : 0;
 
-  const details = [
-    `Campaign: ${c.name || "Untitled Campaign"}`,
-    `Status: ${c.isActive ? "Active" : "Inactive"}`,
-    `Contact Group: ${grp ? `${grp.name} (${grp.contact_count || 0} contacts)` : "Not selected"}`,
-    `Email Accounts: ${senderNames.length ? senderNames.join(", ") : "None selected"}`,
-    `Subject: ${c.subject || "No subject"}`,
-    `Sent / Total: ${matching.length ? `${totalSent} / ${totalRec}` : "Not sent yet"}`,
-    `Message:\n${bodySnippet}`,
-  ].join("\n");
+  const modal = document.getElementById("campaign-full-details-modal");
+  const titleEl = document.getElementById("cfd-title");
+  const badgeEl = document.getElementById("cfd-status-badge");
+  const metaEl = document.getElementById("cfd-meta");
+  const bodyEl = document.getElementById("cfd-body");
+  const editBtn = document.getElementById("cfd-edit-btn");
+  const logBtn = document.getElementById("cfd-log-btn");
 
-  _openCustomDialog({
-    title: "CAMPAIGN DETAILS",
-    titleColor: "text-[#2a94f4]",
-    slipText: c.isActive ? "ACTIVE" : "INFO",
-    message: details,
-    okText: "CLOSE",
-    showCancel: false,
-  });
+  if (titleEl) titleEl.textContent = c.name || "Untitled Campaign";
+  if (badgeEl) {
+    badgeEl.textContent = c.isActive ? "Active" : "Inactive";
+    badgeEl.className = `px-2 py-0.5 rounded-full text-[10px] font-bold ${c.isActive ? "bg-emerald-100 text-emerald-700" : "bg-slate-100 text-slate-600"}`;
+  }
+  if (metaEl) {
+    const _fmtCompactDate = (raw) => {
+      if (!raw) return "-";
+      const d = new Date(raw);
+      if (isNaN(d.getTime())) return String(raw).slice(0, 16).replace("T", " ");
+      return d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+    };
+    const cTxt = _fmtCompactDate(c.created_at);
+    const uTxt = _fmtCompactDate(c.updated_at || c.created_at);
+    metaEl.textContent = `Created ${cTxt} · Updated ${uTxt}`;
+  }
+
+  const groupBtnHtml = (grp || targetGroupName)
+    ? `<button type="button" onclick="showGroupDetailsModal('${escapeHtml(grp ? grp.id : targetGroupId)}', '${escapeHtml(grp ? grp.name : targetGroupName)}', event)" class="text-[#1b82e2] hover:underline font-semibold cursor-pointer">${escapeHtml(grp ? grp.name : targetGroupName)}${grp ? ` (${groupCount} contacts)` : ""}</button>`
+    : `<span class="text-slate-400">Not selected</span>`;
+
+  const repliesHtml = repliedList.length
+    ? repliedList.map(em => `<button type="button" onclick="openRepliesModal('${escapeHtml(em)}')" class="px-2 py-0.5 rounded-full bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[11px] font-mono cursor-pointer">${escapeHtml(em)}</button>`).join(" ")
+    : `<span class="text-slate-400">No replies yet</span>`;
+
+  const featureBadges = [
+    c.track_opens ? `<span class="px-2 py-0.5 rounded-full bg-blue-50 text-[#1b82e2] border border-blue-200 text-[10px] font-semibold">Track Opens</span>` : "",
+    c.track_clicks ? `<span class="px-2 py-0.5 rounded-full bg-blue-50 text-[#1b82e2] border border-blue-200 text-[10px] font-semibold">Track Clicks</span>` : "",
+    c.ab_enabled ? `<span class="px-2 py-0.5 rounded-full bg-purple-50 text-purple-700 border border-purple-200 text-[10px] font-semibold">A/B Split Test</span>` : "",
+    followups.length ? `<span class="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-semibold">${followups.length} Follow-Up Step(s)</span>` : "",
+  ].filter(Boolean).join(" ");
+
+  if (bodyEl) {
+    bodyEl.innerHTML = `
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+        <div class="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+          <div class="text-[10px] text-slate-500 uppercase font-semibold">Total Recipients</div>
+          <div class="text-base font-bold text-slate-900">${matching.length ? totalRec : groupCount}</div>
+        </div>
+        <div class="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200/70">
+          <div class="text-[10px] text-emerald-700 uppercase font-semibold">Sent</div>
+          <div class="text-base font-bold text-emerald-700">${totalSent}</div>
+        </div>
+        <div class="p-3 rounded-xl bg-rose-50/70 border border-rose-200/70">
+          <div class="text-[10px] text-rose-700 uppercase font-semibold">Failed</div>
+          <div class="text-base font-bold text-rose-700">${totalFailed}</div>
+        </div>
+        <div class="p-3 rounded-xl bg-blue-50/70 border border-blue-200/70">
+          <div class="text-[10px] text-[#1b82e2] uppercase font-semibold">Replies</div>
+          <div class="text-base font-bold text-[#1b82e2]">${repliedList.length}</div>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div class="p-3 rounded-xl bg-slate-50/80 border border-slate-200/80 space-y-1">
+          <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Contact Group</div>
+          <div class="text-xs">${groupBtnHtml}</div>
+        </div>
+        <div class="p-3 rounded-xl bg-slate-50/80 border border-slate-200/80 space-y-1">
+          <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Email Account(s)</div>
+          <div class="text-xs text-slate-800 font-medium break-words">${senderNames.length ? senderNames.map(escapeHtml).join(", ") : '<span class="text-slate-400">None selected</span>'}</div>
+        </div>
+        <div class="p-3 rounded-xl bg-slate-50/80 border border-slate-200/80 space-y-1">
+          <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Dispatch Status (${matching.length})</div>
+          <div class="text-xs text-slate-800 font-semibold">${latestSess ? `${escapeHtml((latestSess.status || "completed").toUpperCase())}${latestSess.created_at ? ` · ${escapeHtml(latestSess.created_at.slice(0, 10))}` : ""}` : '<span class="font-normal text-slate-400">Not dispatched yet</span>'}</div>
+        </div>
+        <div class="p-3 rounded-xl bg-slate-50/80 border border-slate-200/80 space-y-1">
+          <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Attachments</div>
+          <div class="text-xs text-slate-800">${atts.length ? atts.map(escapeHtml).join(", ") : '<span class="text-slate-400">None</span>'}</div>
+        </div>
+      </div>
+
+      ${featureBadges ? `<div class="flex flex-wrap items-center gap-1.5">${featureBadges}</div>` : ""}
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3 items-stretch">
+        <!-- LHS: Subject & Replied Mail IDs -->
+        <div class="flex flex-col gap-3">
+          <div class="p-3.5 rounded-xl bg-slate-50/80 border border-slate-200/80 space-y-2">
+            <div>
+              <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Subject</div>
+              <div class="text-xs font-semibold text-slate-900 mt-0.5 break-words">${escapeHtml(c.subject || "(No subject)")}</div>
+            </div>
+            ${c.ab_enabled && c.subject_b ? `<div><div class="text-[10px] font-semibold uppercase text-purple-500">Variant B Subject</div><div class="text-xs font-semibold text-slate-800 break-words">${escapeHtml(c.subject_b)}</div></div>` : ""}
+          </div>
+          <div class="p-3.5 rounded-xl bg-slate-50/80 border border-slate-200/80 space-y-1.5 flex-1 flex flex-col">
+            <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Replied Mail IDs (${repliedList.length})</div>
+            <div class="flex flex-wrap content-start gap-1.5 bg-white border border-slate-200/70 rounded-lg p-2.5 max-h-28 min-h-[76px] overflow-y-auto">${repliesHtml}</div>
+          </div>
+        </div>
+
+        <!-- RHS: Draft Message Body -->
+        <div class="rounded-xl border border-slate-200 overflow-hidden flex flex-col bg-white">
+          <div class="px-3.5 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between flex-shrink-0">
+            <span class="text-[11px] font-bold text-slate-700">Draft Message Body</span>
+            ${plainBody && plainBody.length > 220 ? `<button type="button" onclick="const box=document.getElementById('cfd-msg-box'); if(box){ const exp=box.classList.toggle('max-h-48'); box.classList.toggle('overflow-y-auto', exp); this.textContent = exp ? 'Expand' : 'Collapse'; }" class="text-[10px] font-semibold text-[#1b82e2] hover:underline cursor-pointer">Expand</button>` : ""}
+          </div>
+          <div class="p-3 space-y-2 flex-1 flex flex-col">
+            <div id="cfd-msg-box" class="p-3 rounded-lg bg-slate-50 border border-slate-200/70 text-xs text-slate-800 whitespace-pre-wrap break-words min-h-[120px] max-h-48 overflow-y-auto flex-1">${plainBody ? escapeHtml(plainBody) : '<span class="italic text-slate-400">No message drafted yet.</span>'}</div>
+            ${c.signature ? `<div><div class="text-[10px] font-semibold uppercase text-slate-400 mb-1">Signature</div><div class="text-xs text-slate-600 whitespace-pre-wrap">${escapeHtml(c.signature)}</div></div>` : ""}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  if (editBtn) {
+    editBtn.onclick = () => {
+      closeCampaignFullDetailsModal();
+      openCampaignComposeModal(c.id);
+    };
+  }
+  if (logBtn) {
+    if (latestSess) {
+      logBtn.classList.remove("hidden");
+      logBtn.onclick = () => {
+        closeCampaignFullDetailsModal();
+        viewSessionDetails(latestSess.id);
+      };
+    } else {
+      logBtn.classList.add("hidden");
+    }
+  }
+
+  if (modal) {
+    modal.classList.remove("hidden");
+    if (bodyEl) bodyEl.scrollTop = 0;
+    refreshIcons(modal);
+  }
 }
 
 function syncActiveCampaignFromInputs() {
@@ -5353,6 +6158,14 @@ function renderCampaignItems() {
   if (mainList) {
     const sessions = Array.isArray(lastCampaignResultsSessions) ? lastCampaignResultsSessions : [];
     const matchedSessionIds = new Set();
+    const sessionsByName = new Map();
+    sessions.forEach(s => {
+      const sName = (s.campaign_name || s.name || "").trim().toLowerCase();
+      if (!sName) return;
+      if (!sessionsByName.has(sName)) sessionsByName.set(sName, []);
+      sessionsByName.get(sName).push(s);
+    });
+    const groupsById = new Map((allGroups || []).map(g => [g.id, g]));
 
     const buildReplyCell = (emails) => {
       const uniqueEmails = Array.from(new Set((emails || []).map(e => (e || "").trim().toLowerCase()).filter(Boolean)));
@@ -5371,10 +6184,7 @@ function renderCampaignItems() {
     const campaignRowsHtml = filtered.map(c => {
       const isSelected = c.id === activeCampaignItemId;
       const campNameLower = (c.name || "").trim().toLowerCase();
-      const matchingSessions = sessions.filter(s => {
-        const sName = (s.campaign_name || s.name || "").trim().toLowerCase();
-        return campNameLower && sName === campNameLower;
-      });
+      const matchingSessions = campNameLower ? (sessionsByName.get(campNameLower) || []) : [];
       matchingSessions.forEach(s => matchedSessionIds.add(s.id));
 
       const latestSess = matchingSessions[0] || null;
@@ -5383,15 +6193,15 @@ function renderCampaignItems() {
       const totalRec = matchingSessions.reduce((acc, s) => acc + (s.total_recipients || 0), 0);
       const allSessEmails = matchingSessions.flatMap(s => Array.isArray(s.recipient_emails) ? s.recipient_emails : []);
 
-      const matchedGroup = (allGroups || []).find(g => g.id === c.groupId) || null;
+      const matchedGroup = groupsById.get(c.groupId) || null;
       const groupId = matchedGroup ? matchedGroup.id : (c.groupId || "");
       const groupLabel = matchedGroup ? matchedGroup.name : (c.groupName || (latestSess && latestSess.group_name) || "");
       const groupCell = groupLabel
-        ? `<button type="button" onclick="openGroupInContactsCsv('${escapeHtml(groupId)}', '${escapeHtml(groupLabel)}', event)" title="View group in Contact Groups" class="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium bg-blue-50 text-[#1b82e2] border border-blue-200 hover:bg-blue-100 transition">
+        ? `<button type="button" onclick="showGroupDetailsModal('${escapeHtml(groupId)}', '${escapeHtml(groupLabel)}', event)" title="View Group Details & Contacts" class="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium bg-blue-50 text-[#1b82e2] border border-blue-200 hover:bg-blue-100 transition cursor-pointer">
              <i data-lucide="users" class="w-3 h-3"></i>
              <span>${escapeHtml(groupLabel)}</span>
            </button>`
-        : `<button type="button" onclick="openGroupInContactsCsv('', '', event)" title="Open Contact Groups" class="inline-flex items-center space-x-1 px-2.5 py-1 rounded-full text-[11px] font-medium bg-slate-100 text-slate-500 border border-slate-200 hover:bg-slate-200 transition">
+        : `<button type="button" onclick="openGroupInContactsCsv('', '', event)" title="Open Contact Groups" class="inline-flex items-center space-x-1 px-2.5 py-1 rounded-full text-[11px] font-medium bg-slate-100 text-slate-500 border border-slate-200 hover:bg-slate-200 transition cursor-pointer">
              <i data-lucide="folder-open" class="w-3 h-3"></i>
              <span>View Groups</span>
            </button>`;
@@ -5426,6 +6236,11 @@ function renderCampaignItems() {
           <td class="px-4 py-2.5 text-center whitespace-nowrap">${statusBtn}</td>
           <td class="px-4 py-2.5 text-right whitespace-nowrap">
             <div class="inline-flex items-center space-x-1">
+              <button type="button" onclick="showCampaignDetailsAlert('${c.id}', event, true)" class="px-2 py-1 bg-blue-50 hover:bg-blue-100 text-[#1b82e2] font-semibold rounded text-[11px] border border-blue-200 inline-flex items-center space-x-1 cursor-pointer" title="View Campaign Data & Details">
+                <i data-lucide="eye" class="w-3 h-3"></i>
+                <span>Details</span>
+              </button>
+              ${latestSess && ["interrupted", "cancelled", "partial"].includes((latestSess.status || "").toLowerCase()) ? `<button type="button" onclick="event.stopPropagation(); resumeSessionById('${latestSess.id}')" class="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-700 font-semibold rounded text-[11px] border border-amber-200 cursor-pointer" title="Resume Remaining">Resume</button>` : ""}
               ${latestSess ? `<button type="button" onclick="event.stopPropagation(); openFollowUpModal('${latestSess.id}')" class="px-2 py-1 bg-purple-50 hover:bg-purple-100 text-purple-700 font-semibold rounded text-[11px] border border-purple-200" title="Follow-up">Follow-up</button>` : ""}
               ${latestSess ? `<button type="button" onclick="event.stopPropagation(); viewSessionDetails('${latestSess.id}')" class="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded text-[11px]" title="Dispatch Log">Log</button>` : ""}
               ${latestSess ? `<button type="button" onclick="event.stopPropagation(); downloadSessionLogCSV('${latestSess.id}')" class="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded text-[11px]" title="Download CSV">CSV</button>` : ""}
@@ -5450,7 +6265,7 @@ function renderCampaignItems() {
       const grpName = s.group_name || "";
       const grpObj = (allGroups || []).find(g => (g.name || "").toLowerCase() === grpName.toLowerCase());
       const groupCell = grpName
-        ? `<button type="button" onclick="openGroupInContactsCsv('${escapeHtml(grpObj ? grpObj.id : "")}', '${escapeHtml(grpName)}', event)" title="View group in Contact Groups" class="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium bg-blue-50 text-[#1b82e2] border border-blue-200 hover:bg-blue-100 transition">
+        ? `<button type="button" onclick="showGroupDetailsModal('${escapeHtml(grpObj ? grpObj.id : "")}', '${escapeHtml(grpName)}', event)" title="View Group Details & Contacts" class="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium bg-blue-50 text-[#1b82e2] border border-blue-200 hover:bg-blue-100 transition cursor-pointer">
              <i data-lucide="users" class="w-3 h-3"></i>
              <span>${escapeHtml(grpName)}</span>
            </button>`
@@ -5515,9 +6330,10 @@ function renderCampaignItems() {
 let repliedEmailSet = new Set();
 let lastCampaignResultsSessions = [];
 
-async function loadCampaignResultsReplies() {
+async function loadCampaignResultsReplies(forceRefresh = false) {
   try {
-    const res = await fetch("/api/replies?limit=30", { headers: getAuthHeaders() });
+    const url = forceRefresh ? "/api/replies?limit=30&force_refresh=true" : "/api/replies?limit=30";
+    const res = await fetch(url, { headers: getAuthHeaders() });
     if (!res.ok) return;
     const data = await res.json();
     const replies = data.replies || [];
@@ -5526,9 +6342,7 @@ async function loadCampaignResultsReplies() {
         .map(r => (r.from_email || "").trim().toLowerCase())
         .filter(Boolean)
     );
-    if (lastCampaignResultsSessions.length > 0) {
-      renderCampaignResultsTable(lastCampaignResultsSessions);
-    }
+    renderCampaignResultsTable(lastCampaignResultsSessions || []);
   } catch (err) {
     // Non-blocking background check
   }

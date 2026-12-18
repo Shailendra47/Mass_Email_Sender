@@ -7,11 +7,14 @@ from pathlib import Path
 from databases.data_manager import (
     get_scheduled_jobs, update_scheduled_job, create_session,
     mark_group_sent, now_text, get_senders, is_email_unsubscribed,
+    save_cached_replies,
 )
 from email_engine import start_sending_background, fetch_inbox_replies
 
 _scheduler_thread = None
 _stop_event = threading.Event()
+_LAST_IMAP_SYNC_TS = 0.0
+_IMAP_SYNC_INTERVAL_SEC = 180.0
 
 # Curated list of popular business timezones
 POPULAR_TIMEZONES = [
@@ -168,6 +171,19 @@ def _scheduler_loop():
 
         except Exception as e:
             print(f"[SCHEDULER] Error in scheduler loop: {e}")
+
+        # Periodic background IMAP reply & bounce sync (non-blocking)
+        global _LAST_IMAP_SYNC_TS
+        now_imap_ts = time.time()
+        if (now_imap_ts - _LAST_IMAP_SYNC_TS) >= _IMAP_SYNC_INTERVAL_SEC:
+            _LAST_IMAP_SYNC_TS = now_imap_ts
+            try:
+                if get_senders():
+                    res = fetch_inbox_replies(limit_per_sender=25, force_refresh=True)
+                    if isinstance(res, dict):
+                        save_cached_replies(res)
+            except Exception as imap_err:
+                print(f"[SCHEDULER] Background IMAP sync warning: {imap_err}")
 
         # Sleep before next check
         _stop_event.wait(10.0)

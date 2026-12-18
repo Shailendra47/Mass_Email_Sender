@@ -15,16 +15,29 @@
         "job_title": "Director of Finance",
         "website": "partnersclean.com"
       }
-    ]
+    ],
+    "assigned_users": []
   },
   {
-    "id": "grp-3cc85faf",
+    "id": "grp-1ceedc6c",
+    "name": "Default Prospects",
+    "created_by": "shailendraSDE",
+    "contact_count": 0,
+    "created_at": "2026-12-18T09:50:08+05:30",
+    "last_sent_at": null,
+    "last_session_id": null,
+    "contacts": [],
+    "assigned_users": []
+  },
+  {
+    "id": "grp-d7476cbf",
     "name": "Group 1 - Commercial Cleaners",
     "created_by": "Admin",
+    "assigned_users": [],
     "contact_count": 3,
-    "created_at": "2026-12-17T12:48:02+05:30",
-    "last_sent_at": "2026-12-17T12:48:58+05:30",
-    "last_session_id": "SES-20261217-124858",
+    "created_at": "2026-12-18T16:43:20+05:30",
+    "last_sent_at": "2026-12-18T16:43:22+05:30",
+    "last_session_id": "SES-20261218-164322",
     "contacts": [
       {
         "email": "alex.cleaning@example.com",

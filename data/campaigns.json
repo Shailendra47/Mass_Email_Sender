@@ -1,0 +1,20 @@
+[
+  {
+    "id": "camp-1796791192627",
+    "name": "MyCampaign369",
+    "subject": "Hi {first_name}, can we connect?",
+    "body": "Yo!",
+    "group_id": "",
+    "sender_ids": [
+      "s-ad2e1ad4",
+      "s-88bdda6c"
+    ],
+    "isActive": false,
+    "track_opens": false,
+    "track_clicks": false,
+    "followup_steps": [],
+    "created_by": "shailendraSDE",
+    "created_at": "2026-12-18T09:50:11+05:30",
+    "updated_at": "2026-12-18T09:50:11+05:30"
+  }
+]

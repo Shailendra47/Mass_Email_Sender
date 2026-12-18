@@ -52,11 +52,25 @@ def check_domain_mx(domain: str) -> tuple[bool, list[str], str]:
         _MX_CACHE[domain] = result
     return result
 
+def _resolve_mx_with_fallback(domain: str):
+    """Resolve MX records using system DNS, falling back to public resolvers on timeout."""
+    try:
+        return dns.resolver.resolve(domain, 'MX', lifetime=2.5)
+    except (dns.resolver.NoNameservers, dns.exception.Timeout):
+        res = dns.resolver.Resolver(configure=False)
+        res.nameservers = ["1.1.1.1", "8.8.8.8"]
+        return res.resolve(domain, 'MX', lifetime=2.5)
+
+
 def _lookup_domain_mx(domain: str) -> tuple[bool, list[str], str]:
     try:
         # Try resolving MX records
-        answers = dns.resolver.resolve(domain, 'MX', lifetime=2.5)
-        mx_hosts = [str(r.exchange).rstrip('.') for r in answers]
+        answers = _resolve_mx_with_fallback(domain)
+        raw_exchanges = [str(r.exchange).rstrip('.') for r in answers]
+        # RFC 7505 Null MX (MX 0 .) explicitly indicates domain accepts no email
+        if raw_exchanges and all(ex == "" for ex in raw_exchanges):
+            return False, [], "Domain does not accept email (Null MX)"
+        mx_hosts = [ex for ex in raw_exchanges if ex]
         if mx_hosts:
             return True, mx_hosts, "MX records found"
     except dns.resolver.NXDOMAIN:
@@ -162,7 +176,7 @@ def validate_single_email(email: str, check_mx: bool = True) -> dict:
     }
 
 def validate_emails_batch(emails: list[str], check_mx: bool = True) -> dict:
-    """Validate a batch of email addresses concurrently and return categorized results."""
+    """Validate a batch of email addresses concurrently (domain-grouped MX pre-warm) and return categorized results."""
     unique_emails = []
     seen = set()
     for raw_email in emails:
@@ -170,6 +184,18 @@ def validate_emails_batch(emails: list[str], check_mx: bool = True) -> dict:
         if clean and clean not in seen:
             seen.add(clean)
             unique_emails.append(clean)
+
+    if check_mx and len(unique_emails) > 1:
+        # Pre-warm _MX_CACHE once per unique domain to avoid redundant DNS queries
+        unique_domains = set()
+        for em in unique_emails:
+            if "@" in em:
+                dom = em.rsplit("@", 1)[-1].strip().lower()
+                if dom and dom not in KNOWN_VALID_DOMAINS and dom not in DISPOSABLE_DOMAINS:
+                    unique_domains.add(dom)
+        if unique_domains:
+            with ThreadPoolExecutor(max_workers=min(16, len(unique_domains))) as pool:
+                list(pool.map(check_domain_mx, unique_domains))
 
     if len(unique_emails) <= 1 or not check_mx:
         results = [validate_single_email(e, check_mx=check_mx) for e in unique_emails]
@@ -189,3 +215,53 @@ def validate_emails_batch(emails: list[str], check_mx: bool = True) -> dict:
         "invalid_emails": invalid_list,
         "all_results": valid_list + invalid_list
     }
+
+
+VALIDATION_TASKS: dict[str, dict] = {}
+
+
+def start_validation_background(job_id: str, emails: list[str], check_mx: bool = True, chunk_size: int = 100) -> dict:
+    """Validate large email lists asynchronously in chunks, tracking live progress."""
+    unique_emails = []
+    seen = set()
+    for raw in emails:
+        clean = (raw or "").strip().lower()
+        if clean and clean not in seen:
+            seen.add(clean)
+            unique_emails.append(clean)
+
+    total = len(unique_emails)
+    VALIDATION_TASKS[job_id] = {
+        "job_id": job_id,
+        "status": "in_progress",
+        "total": total,
+        "processed": 0,
+        "valid_count": 0,
+        "invalid_count": 0,
+        "valid_emails": [],
+        "invalid_emails": [],
+        "all_results": [],
+    }
+
+    def _worker():
+        try:
+            valid_all = []
+            invalid_all = []
+            for start in range(0, total, max(1, chunk_size)):
+                chunk = unique_emails[start:start + chunk_size]
+                res = validate_emails_batch(chunk, check_mx=check_mx)
+                valid_all.extend(res["valid_emails"])
+                invalid_all.extend(res["invalid_emails"])
+                VALIDATION_TASKS[job_id]["processed"] = min(total, start + len(chunk))
+                VALIDATION_TASKS[job_id]["valid_count"] = len(valid_all)
+                VALIDATION_TASKS[job_id]["invalid_count"] = len(invalid_all)
+            VALIDATION_TASKS[job_id]["valid_emails"] = valid_all
+            VALIDATION_TASKS[job_id]["invalid_emails"] = invalid_all
+            VALIDATION_TASKS[job_id]["all_results"] = valid_all + invalid_all
+            VALIDATION_TASKS[job_id]["status"] = "completed"
+        except Exception as e:
+            VALIDATION_TASKS[job_id]["status"] = "error"
+            VALIDATION_TASKS[job_id]["error"] = str(e)
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return {"job_id": job_id, "total": total, "status": "in_progress"}

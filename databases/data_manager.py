@@ -9,6 +9,7 @@ import threading
 import uuid
 from datetime import datetime, date
 from pathlib import Path
+from typing import Any
 
 import mongo_store
 
@@ -74,7 +75,7 @@ def decrypt_secret(val: str) -> str:
     except Exception:
         return ""
 
-def _read_json_cached(path: Path, default):
+def _read_json_cached(path: Path, default: Any) -> Any:
     with _DATA_LOCK:
         if not path.exists():
             return default() if callable(default) else default
@@ -264,8 +265,11 @@ def get_senders() -> list[dict]:
             s["password"] = decrypt_secret(s["password"])
         email = s.get("email", "").lower()
         s["sent_today"] = counts.get(email, 0)
-        base_max = int(s.get("max_emails", 200) or 200)
-        if s.get("warmup_enabled"):
+        raw_max = s.get("max_emails")
+        base_max = max(0, int(raw_max)) if raw_max is not None and str(raw_max).strip() != "" else 200
+        if base_max == 0:
+            effective_max = 0
+        elif s.get("warmup_enabled"):
             inc = max(1, int(s.get("warmup_daily_increment") or 10))
             try:
                 created_dt = date.fromisoformat(str(s.get("created_at", ""))[:10])
@@ -275,8 +279,9 @@ def get_senders() -> list[dict]:
             effective_max = min(base_max, inc * (days_active + 1))
         else:
             effective_max = base_max
+        s["max_emails"] = base_max
         s["effective_max_emails"] = effective_max
-        s["remaining_today"] = max(0, effective_max - s["sent_today"])
+        s["remaining_today"] = None if effective_max == 0 else max(0, effective_max - s["sent_today"])
         s.setdefault("min_delay_sec", 2)
         s.setdefault("max_delay_sec", 5)
         s.setdefault("warmup_enabled", False)
@@ -310,6 +315,9 @@ def add_sender(data: dict) -> dict:
         if s["email"].lower() == email:
             raise ValueError(f"Sender {email} already exists.")
 
+    raw_max_emails = data.get("max_emails")
+    raw_min_delay = data.get("min_delay_sec")
+    raw_max_delay = data.get("max_delay_sec")
     new_sender = {
         "id": f"s-{str(uuid.uuid4())[:8]}",
         "email": email,
@@ -319,12 +327,12 @@ def add_sender(data: dict) -> dict:
         "imap_server": data.get("imap_server", "imap.hostinger.com").strip(),
         "imap_port": int(data.get("imap_port") or 993),
         "sent_folder": data.get("sent_folder", "INBOX.Sent").strip(),
-        "max_emails": int(data.get("max_emails") or 200),
+        "max_emails": max(0, int(raw_max_emails)) if raw_max_emails is not None and str(raw_max_emails).strip() != "" else 200,
         "password": data.get("password", "").strip(),
         "signature": (data.get("signature") or "").strip(),
         "is_active": data.get("is_active", True),
-        "min_delay_sec": max(0, float(data.get("min_delay_sec") if data.get("min_delay_sec") is not None else 2)),
-        "max_delay_sec": max(0, float(data.get("max_delay_sec") if data.get("max_delay_sec") is not None else 5)),
+        "min_delay_sec": max(0.0, float(raw_min_delay) if raw_min_delay is not None else 2.0),
+        "max_delay_sec": max(0.0, float(raw_max_delay) if raw_max_delay is not None else 5.0),
         "warmup_enabled": bool(data.get("warmup_enabled", False)),
         "warmup_daily_increment": max(1, int(data.get("warmup_daily_increment") or 10)),
         "created_at": now_text()
@@ -390,7 +398,14 @@ def update_sender_limit(sender_id: str, max_emails: int) -> dict:
     senders = get_senders()
     for s in senders:
         if s["id"] == sender_id:
-            s["max_emails"] = max(1, int(max_emails))
+            new_max = max(0, int(max_emails))
+            s["max_emails"] = new_max
+            if new_max == 0:
+                s["effective_max_emails"] = 0
+                s["remaining_today"] = None
+            else:
+                s["effective_max_emails"] = new_max
+                s["remaining_today"] = max(0, new_max - int(s.get("sent_today") or 0))
             save_senders(senders)
             return s
     raise ValueError(f"Sender with id {sender_id} not found.")
@@ -529,6 +544,50 @@ def load_contacts_csv() -> list[dict]:
                 break
         return contacts
 
+def prune_contacts_csv_to_validated(valid_set: set[str], invalid_set: set[str]) -> int:
+    """Update CONTACTS_CSV so only validated emails remain and non-validated/invalid emails are removed."""
+    global _CONTACTS_CACHE
+    if not CONTACTS_CSV.exists():
+        return 0
+    with _DATA_LOCK:
+        rows = []
+        fieldnames = None
+        for enc in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
+            try:
+                with open(CONTACTS_CSV, "r", newline="", encoding=enc) as f:
+                    reader = csv.DictReader(f)
+                    fieldnames = reader.fieldnames
+                    rows = list(reader)
+                break
+            except UnicodeDecodeError:
+                continue
+            except Exception:
+                return 0
+        if not fieldnames:
+            return 0
+
+        email_col = next((c for c in fieldnames if c and c.strip().lower() in ("email", "email_address", "e-mail")), None)
+        if not email_col:
+            return 0
+
+        tested_set = valid_set | invalid_set
+        kept = []
+        removed = 0
+        for r in rows:
+            em = (r.get(email_col) or "").strip().lower()
+            if not em or em in invalid_set or (tested_set and em in tested_set and em not in valid_set):
+                removed += 1
+                continue
+            kept.append(r)
+
+        if removed > 0:
+            with open(CONTACTS_CSV, "w", newline="", encoding="utf-8") as f:
+                writer = csv.DictWriter(f, fieldnames=fieldnames)
+                writer.writeheader()
+                writer.writerows(kept)
+            _CONTACTS_CACHE = None
+        return removed
+
 # ==========================================
 # DRAFT MANAGEMENT
 # ==========================================
@@ -590,7 +649,68 @@ def get_group(group_id: str) -> dict | None:
             return g
     return None
 
-def create_group(name: str, contacts: list[dict], created_by: str = "Admin") -> dict:
+def get_suppressed_email_set(include_invalid: bool = True) -> set[str]:
+    """Return normalized set of bounced, unsubscribed, and optionally invalid emails."""
+    suppressed = {k.strip().lower() for k in get_bounced_emails().keys() if k}
+    suppressed.update(k.strip().lower() for k in get_unsubscribed_emails().keys() if k)
+    if include_invalid:
+        suppressed.update(k.strip().lower() for k in get_invalid_emails().keys() if k)
+    return suppressed
+
+
+def filter_and_dedupe_rows(
+    rows: list[dict],
+    email_getter,
+    owner: str = "Admin",
+    is_admin: bool = False,
+    filter_suppressed: bool = True,
+) -> dict:
+    """
+    Single hygiene pipeline for CSV/group imports:
+    1. Deduplicate within the incoming list.
+    2. Filter out emails already present in existing Contact Groups for this owner.
+    3. Filter out previously bounced, invalid, or unsubscribed emails.
+    """
+    owner_l = (owner or "Admin").strip().lower()
+    existing_emails: set[str] = set()
+    for g in get_groups():
+        if is_admin or (g.get("created_by") or "admin").strip().lower() == owner_l:
+            for c in (g.get("contacts") or []):
+                em = (c.get("email") or "").strip().lower()
+                if em:
+                    existing_emails.add(em)
+
+    suppressed_set = get_suppressed_email_set(include_invalid=True) if filter_suppressed else set()
+    kept: list[dict] = []
+    seen_in_file: set[str] = set()
+    in_file_duplicates = 0
+    existing_duplicates = 0
+    suppressed_filtered = 0
+
+    for item in rows:
+        em = (email_getter(item) or "").strip().lower()
+        if em:
+            if em in seen_in_file:
+                in_file_duplicates += 1
+                continue
+            seen_in_file.add(em)
+            if em in existing_emails:
+                existing_duplicates += 1
+                continue
+            if em in suppressed_set:
+                suppressed_filtered += 1
+                continue
+        kept.append(item)
+
+    return {
+        "rows": kept,
+        "in_file_duplicates": in_file_duplicates,
+        "existing_duplicates": existing_duplicates,
+        "suppressed_filtered": suppressed_filtered,
+    }
+
+
+def create_group(name: str, contacts: list[dict], created_by: str = "Admin", assigned_users: list[str] | None = None) -> dict:
     groups = get_groups()
     # Normalize contact dictionary keys
     clean_contacts = []
@@ -617,10 +737,20 @@ def create_group(name: str, contacts: list[dict], created_by: str = "Admin") -> 
                 clean_c[k_lower] = str(v).strip()
         clean_contacts.append(clean_c)
 
+    owner = (created_by or "Admin").strip()
+    owner_l = owner.lower()
+    target_name = (name or f"Group {len(groups)+1}").strip()
+    target_name_l = target_name.lower()
+    for g in groups:
+        g_owner_l = (g.get("created_by") or "Admin").strip().lower()
+        if g_owner_l == owner_l and (g.get("name") or "").strip().lower() == target_name_l:
+            raise ValueError(f"A contact group named '{target_name}' already exists. Please choose a unique name.")
+
     new_group = {
         "id": f"grp-{uuid.uuid4().hex[:8]}",
-        "name": (name or f"Group {len(groups)+1}").strip(),
-        "created_by": (created_by or "Admin").strip(),
+        "name": target_name,
+        "created_by": owner,
+        "assigned_users": [str(u).strip() for u in (assigned_users or []) if str(u).strip()],
         "contact_count": len(clean_contacts),
         "created_at": now_text(),
         "last_sent_at": None,
@@ -636,10 +766,19 @@ def update_group(group_id: str, updates: dict) -> dict:
     for g in groups:
         if g["id"] == group_id:
             if "name" in updates and updates["name"]:
-                g["name"] = updates["name"].strip()
+                new_name = updates["name"].strip()
+                new_name_l = new_name.lower()
+                g_owner_l = (g.get("created_by") or "Admin").strip().lower()
+                for other in groups:
+                    if other["id"] != group_id and (other.get("created_by") or "Admin").strip().lower() == g_owner_l:
+                        if (other.get("name") or "").strip().lower() == new_name_l:
+                            raise ValueError(f"A contact group named '{new_name}' already exists. Please choose a unique name.")
+                g["name"] = new_name
             if "contacts" in updates:
                 g["contacts"] = updates["contacts"]
                 g["contact_count"] = len(updates["contacts"])
+            if "assigned_users" in updates and updates["assigned_users"] is not None:
+                g["assigned_users"] = [str(u).strip() for u in updates["assigned_users"] if str(u).strip()]
             save_groups(groups)
             return g
     raise ValueError(f"Group {group_id} not found.")
@@ -1054,6 +1193,19 @@ def _get_admin_credentials() -> tuple[str, str]:
     )
 
 
+def validate_user_password_strength(password: str) -> None:
+    """Enforce strong password rules for new users (8+ chars, 2+ uppercase, digits, and 1+ special char)."""
+    pw = password or ""
+    if len(pw) < 8:
+        raise ValueError("Password must be at least 8 characters long.")
+    if sum(1 for ch in pw if ch.isupper()) < 2:
+        raise ValueError("Password must contain at least 2 capital (uppercase) letters.")
+    if not any(ch.isdigit() for ch in pw):
+        raise ValueError("Password must contain at least 1 digit.")
+    if not any(not ch.isalnum() and not ch.isspace() for ch in pw):
+        raise ValueError("Password must contain at least 1 special character (e.g. @, #, !, $).")
+
+
 def add_user(data: dict) -> dict:
     users = get_users()
     username = (data.get("username") or "").strip()
@@ -1064,6 +1216,7 @@ def add_user(data: dict) -> dict:
     password = (data.get("password") or "").strip()
     if not password:
         raise ValueError("Password is required.")
+    validate_user_password_strength(password)
 
     new_user = {
         "id": f"u-{str(uuid.uuid4())[:8]}",
@@ -1102,7 +1255,9 @@ def update_user(user_id: str, updates: dict) -> dict:
             if "is_active" in updates and updates["is_active"] is not None:
                 u["is_active"] = bool(updates["is_active"])
             if updates.get("password"):
-                u["password"] = hash_password(updates["password"])
+                new_pw = str(updates["password"]).strip()
+                validate_user_password_strength(new_pw)
+                u["password"] = hash_password(new_pw)
             save_users(users)
             return u
     raise ValueError(f"User {user_id} not found.")
@@ -1254,15 +1409,37 @@ def upsert_campaign(data: dict, created_by: str = "Admin") -> dict:
     cid = str(data.get("id") or f"camp_{uuid.uuid4().hex[:10]}")
     owner = (created_by or "Admin").strip()
     owner_l = owner.lower()
+    norm_group_id = str(data.get("group_id") if data.get("group_id") is not None else (data.get("groupId") or ""))
+    norm_group_name = str(data.get("group_name") if data.get("group_name") is not None else (data.get("groupName") or ""))
+    raw_sids = data.get("sender_ids") if data.get("sender_ids") is not None else data.get("senderIds")
+    norm_sender_ids = list(raw_sids) if isinstance(raw_sids, (list, tuple, set)) else []
+    norm_last_sess = str(data.get("last_session_id") if data.get("last_session_id") is not None else (data.get("lastSessionId") or ""))
+
     with _DATA_LOCK:
         items = get_campaigns()
         existing = next((c for c in items if str(c.get("id")) == cid), None)
         if existing:
             if owner_l != "admin" and (existing.get("created_by") or "admin").strip().lower() != owner_l:
                 raise PermissionError("Access denied to this campaign.")
-            for k in ("name", "subject", "body", "group_id", "sender_ids", "isActive", "track_opens", "track_clicks", "followup_steps"):
+            for k in (
+                "name", "subject", "body", "signature", "attachments",
+                "isActive", "track_opens", "track_clicks", "followup_steps",
+                "ab_enabled", "subject_b", "body_b",
+            ):
                 if k in data and data[k] is not None:
                     existing[k] = data[k]
+            if norm_group_id:
+                existing["group_id"] = norm_group_id
+                existing["groupId"] = norm_group_id
+            if norm_group_name:
+                existing["group_name"] = norm_group_name
+                existing["groupName"] = norm_group_name
+            if "sender_ids" in data or "senderIds" in data:
+                existing["sender_ids"] = norm_sender_ids
+                existing["senderIds"] = norm_sender_ids
+            if norm_last_sess:
+                existing["last_session_id"] = norm_last_sess
+                existing["lastSessionId"] = norm_last_sess
             existing["updated_at"] = now_text()
             if not mongo_store.upsert_collection_item("campaigns", existing, key_field="id"):
                 _write_json_cached(CAMPAIGNS_FILE, items)
@@ -1272,11 +1449,22 @@ def upsert_campaign(data: dict, created_by: str = "Admin") -> dict:
             "name": str(data.get("name") or "Untitled Campaign").strip(),
             "subject": str(data.get("subject") or ""),
             "body": str(data.get("body") or ""),
-            "group_id": str(data.get("group_id") or ""),
-            "sender_ids": list(data.get("sender_ids") or []),
+            "signature": str(data.get("signature") or ""),
+            "attachments": list(data.get("attachments") or []),
+            "group_id": norm_group_id,
+            "groupId": norm_group_id,
+            "group_name": norm_group_name,
+            "groupName": norm_group_name,
+            "sender_ids": norm_sender_ids,
+            "senderIds": norm_sender_ids,
+            "last_session_id": norm_last_sess,
+            "lastSessionId": norm_last_sess,
             "isActive": bool(data.get("isActive", True)),
             "track_opens": bool(data.get("track_opens", False)),
             "track_clicks": bool(data.get("track_clicks", False)),
+            "ab_enabled": bool(data.get("ab_enabled", False)),
+            "subject_b": str(data.get("subject_b") or ""),
+            "body_b": str(data.get("body_b") or ""),
             "followup_steps": list(data.get("followup_steps") or []),
             "created_by": owner,
             "created_at": str(data.get("created_at") or now_text()),
@@ -1454,3 +1642,28 @@ def record_tracking_event(event_type: str, tracking_id: str, meta: dict | None =
         if not mongo_store.upsert_collection_item("tracking_events", evt, key_field="id"):
             _write_json_cached(TRACKING_FILE, items)
         return evt
+
+
+REPLIES_CACHE_FILE = DATA_DIR / "replies_cache.json"
+
+
+def get_cached_replies() -> dict | None:
+    """Load cached IMAP replies snapshot from MongoDB Atlas (or local JSON fallback)."""
+    local = _read_json_cached(REPLIES_CACHE_FILE, dict) if REPLIES_CACHE_FILE.exists() else None
+    remote = mongo_store.load_singleton("replies_cache", "inbox_snapshot", local_fallback=local)
+    if isinstance(remote, dict) and "replies" in remote:
+        return remote
+    if isinstance(local, dict) and "replies" in local:
+        return local
+    return None
+
+
+def save_cached_replies(payload: dict) -> None:
+    """Persist IMAP replies snapshot in MongoDB Atlas + local cache."""
+    if not isinstance(payload, dict):
+        return
+    data = dict(payload)
+    data["cached_ts"] = datetime.now().timestamp()
+    data["cached_at"] = now_text()
+    _write_json_cached(REPLIES_CACHE_FILE, data)
+    mongo_store.save_singleton("replies_cache", "inbox_snapshot", data)

@@ -1,0 +1,20 @@
+{
+  "himanshu.joshi@profilent.com": {
+    "email": "himanshu.joshi@profilent.com",
+    "reason": "Async IMAP Bounce: Returned mail",
+    "created_by": "Admin",
+    "bounced_at": "2026-12-18T14:29:43+05:30"
+  },
+  "info@benchmarkcommercialcleaningco.com.au": {
+    "email": "info@benchmarkcommercialcleaningco.com.au",
+    "reason": "Async IMAP Bounce: Mail delivery failed: returning message to sender",
+    "created_by": "Admin",
+    "bounced_at": "2026-12-18T14:29:50+05:30"
+  },
+  "info@mrsbuckets.com.au": {
+    "email": "info@mrsbuckets.com.au",
+    "reason": "Async IMAP Bounce: Undeliverable: Re: Get More Recurring Cleaning Clients",
+    "created_by": "Admin",
+    "bounced_at": "2026-12-18T14:29:54+05:30"
+  }
+}

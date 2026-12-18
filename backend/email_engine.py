@@ -14,7 +14,7 @@ import time
 import urllib.parse
 from email.header import decode_header
 from email.message import EmailMessage
-from email.utils import formatdate, make_msgid
+from email.utils import formatdate, make_msgid, parseaddr
 from pathlib import Path
 import threading
 
@@ -30,6 +30,7 @@ RETRY_DELAY_SECONDS = 5
 
 # Global in-memory task tracker for active sending sessions
 ACTIVE_TASKS = {}
+_WORKER_SEMAPHORE = threading.BoundedSemaphore(4)
 _HTML_TAG_RE = re.compile(r'<[^>]+>')
 _SSL_CONTEXT = ssl.create_default_context()
 _BOUNCE_KEYWORDS = (
@@ -292,6 +293,21 @@ def test_smtp_connection(sender: dict, password: str) -> tuple[bool, str]:
     except Exception as e:
         return False, f"Connection failed: {type(e).__name__}: {str(e)}"
 
+def _open_smtp_connection(sender: dict, password: str):
+    port = int(sender.get("smtp_port", 465))
+    server = sender.get("smtp_server", "smtp.hostinger.com")
+    context = _SSL_CONTEXT
+    if port == 465:
+        smtp = smtplib.SMTP_SSL(server, port, context=context, timeout=NETWORK_TIMEOUT_SECONDS)
+    else:
+        smtp = smtplib.SMTP(server, port, timeout=NETWORK_TIMEOUT_SECONDS)
+        smtp.ehlo()
+        smtp.starttls(context=context)
+        smtp.ehlo()
+    smtp.login(sender["email"], password)
+    return smtp
+
+
 def send_one(
     sender: dict,
     recipient: str,
@@ -305,9 +321,10 @@ def send_one(
     tracking_base_url: str = "",
     track_opens: bool = False,
     track_clicks: bool = False,
+    smtp_pool: dict | None = None,
 ) -> tuple[str, str, EmailMessage | None]:
     """
-    Send an email to a single recipient.
+    Send an email to a single recipient (reusing pooled SMTP connection when smtp_pool is provided).
     Returns: (STATUS, DETAILS, MESSAGE)
     STATUS in ["SENT", "FAILED", "UNKNOWN"]
     """
@@ -324,44 +341,60 @@ def send_one(
         track_opens=track_opens,
         track_clicks=track_clicks,
     )
-    port = int(sender.get("smtp_port", 465))
-    server = sender.get("smtp_server", "smtp.hostinger.com")
-    context = _SSL_CONTEXT
+    sender_key = sender.get("id") or sender.get("email") or "default"
     smtp = None
+    reused = False
 
-    try:
-        if port == 465:
-            smtp = smtplib.SMTP_SSL(server, port, context=context, timeout=NETWORK_TIMEOUT_SECONDS)
-        else:
-            smtp = smtplib.SMTP(server, port, timeout=NETWORK_TIMEOUT_SECONDS)
-            smtp.ehlo()
-            smtp.starttls(context=context)
-            smtp.ehlo()
-        smtp.login(sender["email"], password)
-    except Exception as e:
-        if smtp:
+    if smtp_pool is not None and sender_key in smtp_pool:
+        cand_conn = smtp_pool[sender_key]
+        try:
+            code, _ = cand_conn.noop()
+            if code == 250:
+                smtp = cand_conn
+                reused = True
+        except Exception:
             try:
-                smtp.close()
+                cand_conn.close()
             except Exception:
                 pass
-        return "FAILED", f"SMTP Connection/Auth Error: {type(e).__name__}: {str(e)}", message
+            smtp_pool.pop(sender_key, None)
+
+    if smtp is None:
+        try:
+            smtp = _open_smtp_connection(sender, password)
+            if smtp_pool is not None:
+                smtp_pool[sender_key] = smtp
+        except Exception as e:
+            return "FAILED", f"SMTP Connection/Auth Error: {type(e).__name__}: {str(e)}", message
 
     try:
         refused = smtp.send_message(message)
-        try:
-            smtp.quit()
-        except Exception:
-            pass
+        if smtp_pool is None:
+            try:
+                smtp.quit()
+            except Exception:
+                pass
 
         if recipient in refused:
             return "FAILED", "SMTP server refused recipient address.", message
 
         return "SENT", "SMTP accepted the message successfully.", message
 
-    except Exception as e:
+    except smtplib.SMTPServerDisconnected as e:
+        if smtp_pool is not None:
+            smtp_pool.pop(sender_key, None)
         try:
-            if smtp:
-                smtp.close()
+            smtp.close()
+        except Exception:
+            pass
+        if reused:
+            return "FAILED", f"Pooled SMTP connection reset: {str(e)}", message
+        return "FAILED", f"SMTP Disconnected: {str(e)}", message
+    except Exception as e:
+        if smtp_pool is not None:
+            smtp_pool.pop(sender_key, None)
+        try:
+            smtp.close()
         except Exception:
             pass
         return "UNKNOWN", f"Transmission uncertain: {type(e).__name__}: {str(e)}", message
@@ -375,8 +408,8 @@ def run_sending_job(
     signature: str,
     dry_run: bool = False,
     pause_seconds: float = 3.0,
-    sender_passwords: dict = None,
-    sender_batch_limits: dict = None,
+    sender_passwords: dict | None = None,
+    sender_batch_limits: dict | None = None,
     attachments: list[dict] | None = None,
     tracking_base_url: str = "",
     track_opens: bool = False,
@@ -420,9 +453,13 @@ def run_sending_job(
     failed_count = 0
     sender_idx = 0
     session_sent_by_sender: dict[str, int] = {}
+    smtp_pool: dict = {}
 
+    _WORKER_SEMAPHORE.acquire()
     try:
         for idx, contact in enumerate(recipients):
+            if ACTIVE_TASKS[session_id].get("cancel_requested"):
+                break
             recipient_email = contact.get("email", "").strip().lower()
             if not recipient_email:
                 continue
@@ -433,11 +470,15 @@ def run_sending_job(
             # Business hours sending window check (Mon-Fri 9 AM - 5 PM)
             if business_hours_only and not dry_run:
                 while not is_within_business_hours():
+                    if ACTIVE_TASKS[session_id].get("cancel_requested"):
+                        break
                     ACTIVE_TASKS[session_id]["is_waiting"] = True
                     ACTIVE_TASKS[session_id]["status_note"] = "Paused: outside business hours (Mon-Fri 9 AM - 5 PM)"
-                    time.sleep(30)
+                    time.sleep(1)
                 ACTIVE_TASKS[session_id].pop("status_note", None)
                 ACTIVE_TASKS[session_id]["is_waiting"] = False
+                if ACTIVE_TASKS[session_id].get("cancel_requested"):
+                    break
 
             # A/B Split Testing: 50/50 Variant A vs Variant B
             variant = "B" if (ab_enabled and (subject_b or body_b) and (idx % 2 == 1)) else "A"
@@ -472,7 +513,8 @@ def run_sending_job(
                 cand_email = cand["email"].lower()
                 batch_cap = sender_batch_limits.get(cand_id)
                 under_batch = batch_cap is None or session_sent_by_sender.get(cand_id, 0) < int(batch_cap)
-                under_daily = dry_run or counts.get(cand_email, 0) < cand.get("effective_max_emails", cand.get("max_emails", 200))
+                eff_max = cand.get("effective_max_emails", cand.get("max_emails", 200))
+                under_daily = dry_run or (eff_max is not None and int(eff_max) <= 0) or counts.get(cand_email, 0) < int(eff_max if eff_max is not None else 200)
                 if under_batch and under_daily:
                     sender = cand
                     break
@@ -533,6 +575,7 @@ def run_sending_job(
                             tracking_base_url=tracking_base_url,
                             track_opens=track_opens,
                             track_clicks=track_clicks,
+                            smtp_pool=smtp_pool,
                         )
 
                         if res_status == "SENT":
@@ -559,7 +602,7 @@ def run_sending_job(
                         else:
                             details = f"Attempt {attempt}: {res_details}"
                             if attempt < MAX_CONNECTION_ATTEMPTS:
-                                time.sleep(RETRY_DELAY_SECONDS)
+                                time.sleep(RETRY_DELAY_SECONDS * (2 ** (attempt - 1)))
 
                     if not success and status != "failed":
                         status = "failed"
@@ -611,13 +654,28 @@ def run_sending_job(
                     remaining_pause = float(pause_seconds)
                 ACTIVE_TASKS[session_id]["wait_seconds_remaining"] = remaining_pause
                 while remaining_pause > 0:
+                    if ACTIVE_TASKS[session_id].get("cancel_requested"):
+                        break
                     step = min(1.0, remaining_pause)
                     time.sleep(step)
                     remaining_pause -= step
                     ACTIVE_TASKS[session_id]["wait_seconds_remaining"] = round(remaining_pause, 1)
                 ACTIVE_TASKS[session_id]["is_waiting"] = False
+                if ACTIVE_TASKS[session_id].get("cancel_requested"):
+                    break
 
-        final_status = "completed" if failed_count == 0 else ("partial" if sent_count > 0 else "failed")
+        was_cancelled = bool(ACTIVE_TASKS[session_id].get("cancel_requested"))
+        if was_cancelled:
+            ACTIVE_TASKS[session_id]["is_waiting"] = False
+            ACTIVE_TASKS[session_id]["wait_seconds_remaining"] = 0
+            ACTIVE_TASKS[session_id]["logs"].append({
+                "recipient": "system",
+                "status": "cancelled",
+                "details": "Dispatch cancelled by user."
+            })
+            final_status = "cancelled"
+        else:
+            final_status = "completed" if failed_count == 0 else ("partial" if sent_count > 0 else "failed")
         ACTIVE_TASKS[session_id]["status"] = final_status
 
         # Update session in data store
@@ -646,6 +704,27 @@ def run_sending_job(
             "status": "failed",
             "details": results
         })
+    finally:
+        for _conn in list(smtp_pool.values()):
+            try:
+                _conn.quit()
+            except Exception:
+                try:
+                    _conn.close()
+                except Exception:
+                    pass
+        smtp_pool.clear()
+        _WORKER_SEMAPHORE.release()
+
+def cancel_sending_task(session_id: str) -> bool:
+    """Signal an active background sending session to stop immediately."""
+    task = ACTIVE_TASKS.get(session_id)
+    if not task:
+        return False
+    task["cancel_requested"] = True
+    if task.get("status") == "in_progress":
+        task["status"] = "cancelling"
+    return True
 
 def start_sending_background(
     session_id: str,
@@ -656,8 +735,8 @@ def start_sending_background(
     signature: str,
     dry_run: bool = False,
     pause_seconds: float = 3.0,
-    sender_passwords: dict = None,
-    sender_batch_limits: dict = None,
+    sender_passwords: dict | None = None,
+    sender_batch_limits: dict | None = None,
     attachments: list[dict] | None = None,
     tracking_base_url: str = "",
     track_opens: bool = False,
@@ -747,6 +826,36 @@ _REPLIES_CACHE: dict[tuple, tuple[float, dict]] = {}
 _REPLIES_TTL_SECONDS = 20.0
 
 
+_BOUNCE_SENDER_MARKERS = ("mailer-daemon", "postmaster", "mail-daemon")
+_BOUNCE_SUBJECT_MARKERS = (
+    "undeliverable", "delivery status notification", "mail delivery failed",
+    "failure notice", "returned mail", "delivery failure", "undelivered mail",
+)
+_EMAIL_EXTRACT_RE = re.compile(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}")
+
+
+def _detect_and_record_imap_bounce(parsed, from_email: str, subject: str, snippet: str, sender_email: str, owner: str = "Admin") -> bool:
+    """Detect async NDR/bounce emails in IMAP inbox and record the failed recipient as bounced."""
+    fe_low = (from_email or "").lower()
+    sub_low = (subject or "").lower()
+    is_ndr = any(m in fe_low for m in _BOUNCE_SENDER_MARKERS) or any(m in sub_low for m in _BOUNCE_SUBJECT_MARKERS)
+    if not is_ndr:
+        return False
+    candidates: list[str] = []
+    xfail = parsed.get("X-Failed-Recipients")
+    if xfail:
+        candidates.extend(_EMAIL_EXTRACT_RE.findall(str(xfail)))
+    if not candidates and snippet:
+        candidates.extend(_EMAIL_EXTRACT_RE.findall(snippet))
+    own_l = (sender_email or "").strip().lower()
+    for cand in candidates:
+        em = cand.strip().lower()
+        if em and em != own_l and not any(m in em for m in _BOUNCE_SENDER_MARKERS):
+            add_bounced_email(em, f"Async IMAP Bounce: {subject[:120]}", created_by=owner)
+            return True
+    return False
+
+
 def fetch_inbox_replies(limit_per_sender: int = 15, sender_id: str | None = None, email_filter: str | None = None, force_refresh: bool = False) -> dict:
     """
     Fetch recent inbox messages (replies & incoming emails) via IMAP for configured senders.
@@ -809,13 +918,14 @@ def fetch_inbox_replies(limit_per_sender: int = 15, sender_id: str | None = None
                 parsed = email_pkg.message_from_bytes(raw_bytes)
                 subject = _decode_mime_header_value(parsed.get("Subject")) or "(No subject)"
                 from_addr = _decode_mime_header_value(parsed.get("From"))
-                _, from_email = email_pkg.utils.parseaddr(from_addr)
+                _, from_email = parseaddr(from_addr)
                 if clean_filter and clean_filter not in from_addr.lower() and clean_filter not in (from_email or "").lower():
                     continue
                 date_str = _decode_mime_header_value(parsed.get("Date"))
                 in_reply_to = _decode_mime_header_value(parsed.get("In-Reply-To"))
                 message_id = _decode_mime_header_value(parsed.get("Message-ID"))
                 snippet = _extract_email_preview(parsed)
+                _detect_and_record_imap_bounce(parsed, from_email, subject, snippet, username, owner=sender.get("created_by") or "Admin")
                 is_reply = bool(in_reply_to) or subject.lower().startswith("re:")
                 replies.append({
                     "sender_id": sender.get("id"),
