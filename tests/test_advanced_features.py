@@ -54,6 +54,12 @@ alex.cleaning@example.com,Alex,Taylor,CleanCo Ltd,Founder,cleanco.co.uk
 sarah.cleaning@example.com,Sarah,Jenkins,Sparkle Services,Operations Head,sparkle.com
 mike.cleaning@example.com,Mike,Brown,Apex Cleaning,General Manager,apexclean.org
 """
+    # Clean up any leftover test group from a previous run so unique-name & duplicate-filter checks pass
+    existing_groups = client.get("/api/groups", headers=headers).json()
+    for eg in existing_groups:
+        if (eg.get("name") or "").strip().lower() == "group 1 - commercial cleaners":
+            client.delete(f"/api/groups/{eg['id']}", headers=headers)
+
     files = {"file": ("leads_test.csv", io.BytesIO(csv_content.encode("utf-8")), "text/csv")}
     preview_resp = client.post("/api/contacts/csv-preview", headers=headers, files=files)
     assert preview_resp.status_code == 200
