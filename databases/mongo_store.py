@@ -263,6 +263,8 @@ def ensure_indexes() -> None:
     try:
         for coll_name in ("groups", "sessions", "campaigns", "users", "senders", "scheduled_jobs", "email_templates"):
             db[coll_name].create_index("id", unique=False)
+        for email_coll in ("bounced_emails", "invalid_emails", "validated_emails", "unsubscribed_emails"):
+            db[email_coll].create_index("email", unique=True, sparse=True)
         db["groups"].create_index("created_by")
         db["sessions"].create_index([("created_at", -1)])
         db["sessions"].create_index("created_by")
@@ -270,3 +272,120 @@ def ensure_indexes() -> None:
         db["auth_tokens"].create_index("token")
     except Exception as e:
         print(f"[MONGO] Index setup warning: {e}")
+
+
+def load_email_map(name: str, legacy_doc_id: str, local_fallback: dict | None = None) -> dict[str, dict] | None:
+    """
+    Load per-email documents from MongoDB Atlas as {email: doc}.
+    Automatically migrates legacy singleton dict documents (e.g. suppressed_list)
+    into individual indexed per-email documents on first read.
+    """
+    now = time.time()
+    with _MONGO_LOCK:
+        cached = _COLL_CACHE.get(name)
+        if cached and (now - cached[0]) < _COLL_TTL_SECONDS:
+            return {str(d["email"]).strip().lower(): dict(d) for d in cached[1] if d.get("email")}
+
+    db = get_db()
+    if db is None:
+        return None
+    try:
+        coll = db[name]
+        docs = [_strip_id(d) for d in coll.find({"email": {"$exists": True}})]
+        if not docs and name not in _MIGRATED_COLLECTIONS:
+            legacy = coll.find_one({"_id": legacy_doc_id})
+            seed_map: dict[str, dict] = {}
+            if legacy:
+                legacy_clean = _strip_id(legacy)
+                for k, v in legacy_clean.items():
+                    if isinstance(v, dict) and (v.get("email") or "@" in str(k)):
+                        em = str(v.get("email") or k).strip().lower()
+                        rec = dict(v)
+                        rec["email"] = em
+                        seed_map[em] = rec
+                if seed_map:
+                    upsert_email_records(name, list(seed_map.values()))
+                coll.delete_one({"_id": legacy_doc_id})
+                _MIGRATED_COLLECTIONS.add(name)
+                return seed_map
+            if local_fallback:
+                seed_list = []
+                for k, v in local_fallback.items():
+                    if isinstance(v, dict) and (v.get("email") or "@" in str(k)):
+                        em = str(v.get("email") or k).strip().lower()
+                        rec = dict(v)
+                        rec["email"] = em
+                        seed_list.append(rec)
+                        seed_map[em] = rec
+                if seed_list:
+                    upsert_email_records(name, seed_list)
+                _MIGRATED_COLLECTIONS.add(name)
+                return seed_map
+
+        _MIGRATED_COLLECTIONS.add(name)
+        result = {str(d["email"]).strip().lower(): d for d in docs if d.get("email")}
+        with _MONGO_LOCK:
+            _COLL_CACHE[name] = (time.time(), [dict(d) for d in result.values()])
+        return result
+    except Exception as e:
+        print(f"[MONGO] Email map read error ({name}): {e}")
+        return None
+
+
+def upsert_email_records(name: str, records: list[dict]) -> bool:
+    """Bulk upsert per-email documents in O(K) without rewriting the whole collection."""
+    if not records:
+        return True
+    db = get_db()
+    if db is None:
+        return False
+    try:
+        coll = db[name]
+        ops = []
+        cleaned_list = []
+        for rec in records:
+            em = str(rec.get("email") or "").strip().lower()
+            if not em:
+                continue
+            clean = _strip_id(rec)
+            clean["email"] = em
+            cleaned_list.append(clean)
+            ops.append(ReplaceOne({"email": em}, clean, upsert=True))
+        if ops:
+            coll.bulk_write(ops, ordered=False)
+        with _MONGO_LOCK:
+            cached = _COLL_CACHE.get(name)
+            if cached:
+                by_email = {str(d.get("email")).strip().lower(): dict(d) for d in cached[1] if d.get("email")}
+                for c in cleaned_list:
+                    by_email[c["email"]] = dict(c)
+                _COLL_CACHE[name] = (time.time(), list(by_email.values()))
+        return True
+    except Exception as e:
+        print(f"[MONGO] Email map upsert error ({name}): {e}")
+        return False
+
+
+def delete_email_records(name: str, email: str | None = None, owner: str | None = None) -> bool:
+    """Delete one email record or clear records (optionally scoped by owner)."""
+    db = get_db()
+    if db is None:
+        return False
+    try:
+        coll = db[name]
+        if email is not None:
+            clean = email.strip().lower()
+            q: dict[str, Any] = {"email": clean}
+            if owner:
+                q["created_by"] = {"$regex": f"^{owner.strip()}$", "$options": "i"}
+            coll.delete_one(q)
+        elif owner:
+            coll.delete_many({"created_by": {"$regex": f"^{owner.strip()}$", "$options": "i"}})
+        else:
+            coll.delete_many({"email": {"$exists": True}})
+        with _MONGO_LOCK:
+            _COLL_CACHE.pop(name, None)
+        return True
+    except Exception as e:
+        print(f"[MONGO] Email map delete error ({name}): {e}")
+        return False

@@ -448,7 +448,8 @@ def create_session(session_data: dict) -> dict:
         "details": session_data.get("details", []), # list of per-recipient results
     }
     sessions.insert(0, new_session) # latest first
-    save_sessions(sessions)
+    if not mongo_store.upsert_collection_item("sessions", new_session, key_field="id"):
+        _write_json_cached(SESSIONS_JSON, sessions)
 
     # If associated with a group, update group's last_sent_at
     if new_session.get("group_id"):
@@ -458,10 +459,11 @@ def create_session(session_data: dict) -> dict:
 
 def update_session(session_id: str, updates: dict) -> dict:
     sessions = get_sessions()
-    for i, s in enumerate(sessions):
+    for s in sessions:
         if s["id"] == session_id:
             s.update(updates)
-            save_sessions(sessions)
+            if not mongo_store.upsert_collection_item("sessions", s, key_field="id"):
+                _write_json_cached(SESSIONS_JSON, sessions)
             return s
     raise ValueError(f"Session {session_id} not found.")
 
@@ -758,7 +760,8 @@ def create_group(name: str, contacts: list[dict], created_by: str = "Admin", ass
         "contacts": clean_contacts
     }
     groups.append(new_group)
-    save_groups(groups)
+    if not mongo_store.upsert_collection_item("groups", new_group, key_field="id"):
+        _write_json_cached(GROUPS_JSON, groups)
     return new_group
 
 def update_group(group_id: str, updates: dict) -> dict:
@@ -779,7 +782,8 @@ def update_group(group_id: str, updates: dict) -> dict:
                 g["contact_count"] = len(updates["contacts"])
             if "assigned_users" in updates and updates["assigned_users"] is not None:
                 g["assigned_users"] = [str(u).strip() for u in updates["assigned_users"] if str(u).strip()]
-            save_groups(groups)
+            if not mongo_store.upsert_collection_item("groups", g, key_field="id"):
+                _write_json_cached(GROUPS_JSON, groups)
             return g
     raise ValueError(f"Group {group_id} not found.")
 
@@ -797,7 +801,8 @@ def mark_group_sent(group_id: str, session_id: str):
         if g["id"] == group_id:
             g["last_sent_at"] = now_text()
             g["last_session_id"] = session_id
-            save_groups(groups)
+            if not mongo_store.upsert_collection_item("groups", g, key_field="id"):
+                _write_json_cached(GROUPS_JSON, groups)
             break
 
 def remove_emails_from_group(group_id: str, emails_to_remove: set[str]) -> dict | None:
@@ -814,7 +819,8 @@ def remove_emails_from_group(group_id: str, emails_to_remove: set[str]) -> dict 
                 if len(kept) != len(orig):
                     g["contacts"] = kept
                     g["contact_count"] = len(kept)
-                    save_groups(groups)
+                    if not mongo_store.upsert_collection_item("groups", g, key_field="id"):
+                        _write_json_cached(GROUPS_JSON, groups)
                 return g
     return None
 
@@ -845,7 +851,7 @@ def remove_emails_from_all_groups(emails_to_remove: set[str]) -> int:
 def get_bounced_emails() -> dict[str, dict]:
     """Return mapping of bounced email -> {reason, bounced_at}."""
     local_bounced = _read_json_cached(BOUNCED_JSON, dict)
-    mongo_bounced = mongo_store.load_singleton("bounced_emails", "suppressed_list", local_fallback=local_bounced)
+    mongo_bounced = mongo_store.load_email_map("bounced_emails", "suppressed_list", local_fallback=local_bounced)
     if mongo_bounced is not None:
         return mongo_bounced
     return local_bounced
@@ -864,14 +870,15 @@ def add_bounced_email(email: str, reason: str = "", created_by: str = "Admin"):
     with _DATA_LOCK:
         bounced = get_bounced_emails()
         if clean not in bounced:
-            bounced[clean] = {
+            rec = {
                 "email": clean,
                 "reason": str(reason)[:300],
                 "created_by": (created_by or "Admin").strip(),
                 "bounced_at": now_text()
             }
+            bounced[clean] = rec
             _write_json_cached(BOUNCED_JSON, bounced)
-            mongo_store.save_singleton("bounced_emails", "suppressed_list", bounced)
+            mongo_store.upsert_email_records("bounced_emails", [rec])
     remove_emails_from_all_groups({clean})
 
 # ==========================================
@@ -880,7 +887,7 @@ def add_bounced_email(email: str, reason: str = "", created_by: str = "Admin"):
 def get_invalid_emails() -> dict[str, dict]:
     """Return mapping of invalid email -> {email, reason, source, recorded_at}."""
     local_inv = _read_json_cached(INVALID_JSON, dict)
-    mongo_inv = mongo_store.load_singleton("invalid_emails", "invalid_list", local_fallback=local_inv)
+    mongo_inv = mongo_store.load_email_map("invalid_emails", "invalid_list", local_fallback=local_inv)
     if mongo_inv is not None:
         return mongo_inv
     return local_inv
@@ -891,26 +898,27 @@ def record_invalid_emails(items: list[dict], source: str = "Email Validator"):
         return
     with _DATA_LOCK:
         inv = get_invalid_emails()
-        changed = False
+        new_recs = []
         for item in items:
             clean = (item.get("email") or "").strip().lower()
             if not clean:
                 continue
-            inv[clean] = {
+            rec = {
                 "email": clean,
                 "reason": str(item.get("reason") or "Invalid email")[:300],
                 "source": source or "Email Validator",
                 "recorded_at": now_text()
             }
-            changed = True
-        if changed:
+            inv[clean] = rec
+            new_recs.append(rec)
+        if new_recs:
             _write_json_cached(INVALID_JSON, inv)
-            mongo_store.save_singleton("invalid_emails", "invalid_list", inv)
+            mongo_store.upsert_email_records("invalid_emails", new_recs)
 
 def get_validated_emails() -> dict[str, dict]:
     """Return mapping of validated email -> {email, mx_records, source, validated_at}."""
     local_val = _read_json_cached(VALIDATED_JSON, dict)
-    mongo_val = mongo_store.load_singleton("validated_emails", "validated_list", local_fallback=local_val)
+    mongo_val = mongo_store.load_email_map("validated_emails", "validated_list", local_fallback=local_val)
     if mongo_val is not None:
         return mongo_val
     return local_val
@@ -921,22 +929,23 @@ def record_validated_emails(items: list[dict], source: str = "Email Validator", 
         return
     with _DATA_LOCK:
         val = get_validated_emails()
-        changed = False
+        new_recs = []
         for item in items:
             clean = (item.get("email") or "").strip().lower()
             if not clean:
                 continue
-            val[clean] = {
+            rec = {
                 "email": clean,
                 "mx_records": item.get("mx_records", [])[:3],
                 "source": source or "Email Validator",
                 "created_by": (created_by or "Admin").strip(),
                 "validated_at": now_text()
             }
-            changed = True
-        if changed:
+            val[clean] = rec
+            new_recs.append(rec)
+        if new_recs:
             _write_json_cached(VALIDATED_JSON, val)
-            mongo_store.save_singleton("validated_emails", "validated_list", val)
+            mongo_store.upsert_email_records("validated_emails", new_recs)
 
 
 def upsert_master_email(category: str, email: str, reason: str = "", source: str = "Manual Entry", owner: str = "Admin", original_email: str | None = None) -> dict:
@@ -952,6 +961,7 @@ def upsert_master_email(category: str, email: str, reason: str = "", source: str
             data = get_validated_emails()
             if orig and orig != clean:
                 data.pop(orig, None)
+                mongo_store.delete_email_records("validated_emails", orig)
             existing = data.get(clean, {})
             entry = {
                 "email": clean,
@@ -963,12 +973,13 @@ def upsert_master_email(category: str, email: str, reason: str = "", source: str
             }
             data[clean] = entry
             _write_json_cached(VALIDATED_JSON, data)
-            mongo_store.save_singleton("validated_emails", "validated_list", data)
+            mongo_store.upsert_email_records("validated_emails", [entry])
             return entry
         else:
             data = get_invalid_emails()
             if orig and orig != clean:
                 data.pop(orig, None)
+                mongo_store.delete_email_records("invalid_emails", orig)
             existing = data.get(clean, {})
             entry = {
                 "email": clean,
@@ -979,7 +990,7 @@ def upsert_master_email(category: str, email: str, reason: str = "", source: str
             }
             data[clean] = entry
             _write_json_cached(INVALID_JSON, data)
-            mongo_store.save_singleton("invalid_emails", "invalid_list", data)
+            mongo_store.upsert_email_records("invalid_emails", [entry])
             return entry
 
 def delete_master_email(category: str, email: str | None = None, owner: str | None = None) -> bool:
@@ -991,7 +1002,7 @@ def delete_master_email(category: str, email: str | None = None, owner: str | No
     }
     if category not in config:
         return False
-    getter, json_path, col_name, doc_id = config[category]
+    getter, json_path, col_name, _doc_id = config[category]
     owner_l = (owner or "").strip().lower()
     with _DATA_LOCK:
         data = getter()
@@ -1000,6 +1011,8 @@ def delete_master_email(category: str, email: str | None = None, owner: str | No
                 data = {k: v for k, v in data.items() if (v.get("created_by") or "admin").strip().lower() != owner_l}
             else:
                 data = {}
+            _write_json_cached(json_path, data)
+            mongo_store.delete_email_records(col_name, None, owner=owner)
         else:
             clean = email.strip().lower()
             if clean not in data:
@@ -1007,8 +1020,8 @@ def delete_master_email(category: str, email: str | None = None, owner: str | No
             if owner_l and (data[clean].get("created_by") or "admin").strip().lower() != owner_l:
                 return False
             del data[clean]
-        _write_json_cached(json_path, data)
-        mongo_store.save_singleton(col_name, doc_id, data)
+            _write_json_cached(json_path, data)
+            mongo_store.delete_email_records(col_name, clean, owner=owner)
     return True
 
 def upsert_validated_group(base_name: str, contacts: list[dict], created_by: str = "Admin") -> dict | None:

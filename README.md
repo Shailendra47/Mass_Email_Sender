@@ -25,8 +25,8 @@ This automatically starts an ngrok tunnel and outputs your public URL (e.g. `htt
 
 ## 🔑 Login Credentials (Admin)
 As specified in your paper diagram:
-- **Username:** `#####`
-- **Password:** `###123`
+- **Username:** `Admin`
+- **Password:** `PPL123`
 
 ---
 

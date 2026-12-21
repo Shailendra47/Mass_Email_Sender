@@ -37,7 +37,7 @@
     }
   </script>
 </head>
-<body class="bg-gray-100 text-[#323130] flex flex-col h-screen overflow-hidden">
+<body class="bg-gray-100 text-[#323130] flex flex-col min-h-screen lg:h-screen lg:overflow-hidden">
 
   <!-- ==================================================== -->
   <!-- LOGIN OVERLAY                                        -->
@@ -259,8 +259,8 @@
   <!-- ==================================================== -->
   <!-- MAIN CONTENT AREA (Full Width Workspace)             -->
   <!-- ==================================================== -->
-  <div class="flex flex-1 overflow-hidden">
-    <main class="flex-1 overflow-y-auto p-3 md:p-4 bg-[#f4f8fe]">
+  <div class="flex flex-1 lg:overflow-hidden">
+    <main class="flex-1 overflow-y-auto overflow-x-hidden p-2.5 sm:p-3 md:p-4 bg-[#f4f8fe]">
       <div id="mongo-offline-banner" class="hidden mb-3 bg-amber-50 border border-amber-200 text-amber-800 rounded-xl px-4 py-2 text-xs flex items-center justify-between gap-2">
         <div class="flex items-center space-x-2">
           <i data-lucide="alert-triangle" class="w-4 h-4 text-amber-600 flex-shrink-0"></i>
@@ -328,7 +328,7 @@
           </div>
 
           <!-- Individual Page Summary Card (Updates per active section) -->
-          <div id="compose-sidebar-page-summary-host" class="flex-1 min-h-0 overflow-y-auto">
+          <div id="compose-sidebar-page-summary-host" class="hidden sm:block flex-1 min-h-0 overflow-y-auto">
           <div id="sidebar-page-summary-card" class="hidden bg-white rounded-xl border border-slate-200/90 shadow-xs p-2.5 space-y-1.5">
             <div class="sidebar-nav-header flex items-center justify-between">
               <div class="flex items-center space-x-1.5">
@@ -388,7 +388,7 @@
                 </div>
               </div>
               <div class="flex flex-wrap items-center gap-2">
-                <div class="relative w-44 sm:w-56">
+                <div class="relative w-full sm:w-56">
                   <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2"></i>
                   <input type="text" id="campaign-table-search" oninput="renderCampaignItems()" placeholder="Search campaigns..." class="w-full pl-8 pr-3 py-1.5 text-xs bg-white border border-slate-200 rounded-xl focus:ring-2 focus:ring-[#2a94f4]/20 focus:outline-none focus:border-[#2a94f4] transition">
                 </div>
@@ -610,7 +610,7 @@
             </div>
             <!-- Collapsible AI Email & Subject Writer Bar -->
             <div id="draft-ai-bar" class="hidden px-4 py-2.5 bg-violet-50/50 border-b border-violet-100 flex flex-wrap items-center gap-2 text-xs">
-              <input type="text" id="draft-ai-prompt" placeholder="Describe your outreach goal (e.g. Offer commercial cleaning to offices in Toronto)..." class="flex-1 min-w-[220px] bg-white border border-violet-200 rounded-lg px-3 py-1.5 text-xs focus:outline-none focus:border-violet-500">
+              <input type="text" id="draft-ai-prompt" placeholder="Describe your outreach goal (e.g. Offer commercial cleaning to offices in Toronto)..." class="w-full sm:w-auto sm:flex-1 min-w-0 bg-white border border-violet-200 rounded-lg px-3 py-1.5 text-xs focus:outline-none focus:border-violet-500">
               <select id="draft-ai-tone" class="bg-white border border-violet-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-700 focus:outline-none">
                 <option value="professional">Professional</option>
                 <option value="friendly">Friendly</option>
@@ -622,7 +622,7 @@
             <!-- Subject Field & Inline Merge Tag Insertion -->
             <div class="px-4 py-2.5 flex flex-wrap items-center focus-within:bg-blue-50/15 transition">
               <label class="w-20 flex-shrink-0 text-[11px] font-medium uppercase tracking-wider text-slate-400">Subject</label>
-              <input type="text" id="compose-subject" placeholder="Hi {first_name}, can we connect?" class="flex-1 min-w-[200px] text-sm font-medium bg-transparent border-0 py-0.5 text-slate-900 placeholder-slate-400 focus:outline-none">
+              <input type="text" id="compose-subject" placeholder="Hi {first_name}, can we connect?" class="w-full sm:w-auto sm:flex-1 min-w-0 text-sm font-medium bg-transparent border-0 py-0.5 text-slate-900 placeholder-slate-400 focus:outline-none">
               <div class="flex flex-wrap items-center gap-1 text-[10px]">
                 <button type="button" onclick="insertTag('subject', '{first_name}')" class="badge-tag font-mono bg-slate-50 hover:bg-blue-50 hover:text-[#2a94f4] text-slate-500 px-1.5 py-0.5 rounded-md border border-slate-200/70 transition cursor-pointer">{first_name}</button>
                 <button type="button" onclick="insertTag('subject', '{last_name}')" class="badge-tag font-mono bg-slate-50 hover:bg-blue-50 hover:text-[#2a94f4] text-slate-500 px-1.5 py-0.5 rounded-md border border-slate-200/70 transition cursor-pointer">{last_name}</button>
@@ -730,7 +730,7 @@
 
                 <!-- Variant B AI Draft Bar -->
                 <div id="draft-ai-bar-b" class="hidden px-4 py-2.5 bg-violet-50/60 flex flex-wrap items-center gap-2">
-                  <input type="text" id="draft-ai-prompt-b" placeholder="Describe Variant B angle (e.g. shorter curiosity-driven pitch for {company_name})..." class="flex-1 min-w-[200px] bg-white border border-violet-200 rounded-lg px-3 py-1.5 text-xs focus:outline-none focus:border-violet-400">
+                  <input type="text" id="draft-ai-prompt-b" placeholder="Describe Variant B angle (e.g. shorter curiosity-driven pitch for {company_name})..." class="w-full sm:w-auto sm:flex-1 min-w-0 bg-white border border-violet-200 rounded-lg px-3 py-1.5 text-xs focus:outline-none focus:border-violet-400">
                   <select id="draft-ai-tone-b" class="bg-white border border-violet-200 rounded-lg px-2 py-1.5 text-xs text-slate-700">
                     <option value="professional">Professional</option>
                     <option value="friendly">Friendly</option>
@@ -743,7 +743,7 @@
                 <!-- Variant B Subject Field & Inline Merge Tag Insertion -->
                 <div class="px-4 py-2.5 flex flex-wrap items-center focus-within:bg-blue-50/15 transition">
                   <label class="w-20 flex-shrink-0 text-[11px] font-medium uppercase tracking-wider text-slate-400">Subject B</label>
-                  <input type="text" id="compose-subject-b" placeholder="Variant B Subject (optional, e.g. Quick question for {first_name})" class="flex-1 min-w-[200px] text-sm font-medium bg-transparent border-0 py-0.5 text-slate-900 placeholder-slate-400 focus:outline-none">
+                  <input type="text" id="compose-subject-b" placeholder="Variant B Subject (optional, e.g. Quick question for {first_name})" class="w-full sm:w-auto sm:flex-1 min-w-0 text-sm font-medium bg-transparent border-0 py-0.5 text-slate-900 placeholder-slate-400 focus:outline-none">
                   <div class="flex flex-wrap items-center gap-1 text-[10px]">
                     <button type="button" onclick="insertTag('subject_b', '{first_name}')" class="badge-tag font-mono bg-slate-50 hover:bg-blue-50 hover:text-[#2a94f4] text-slate-500 px-1.5 py-0.5 rounded-md border border-slate-200/70 transition cursor-pointer">{first_name}</button>
                     <button type="button" onclick="insertTag('subject_b', '{last_name}')" class="badge-tag font-mono bg-slate-50 hover:bg-blue-50 hover:text-[#2a94f4] text-slate-500 px-1.5 py-0.5 rounded-md border border-slate-200/70 transition cursor-pointer">{last_name}</button>
@@ -1669,7 +1669,19 @@
           <div class="space-y-3">
             <div>
               <label class="block font-semibold text-gray-700 mb-1">Email Address *</label>
-              <input type="email" id="sender-modal-email" placeholder="e.g. harshit@profilent.digital" class="w-full border rounded px-3 py-2 text-xs focus:ring-1 focus:ring-[#2a94f4]">
+              <input type="email" id="sender-modal-email" oninput="autoDetectSenderProvider(this.value)" placeholder="e.g. harshit@profilent.digital or you@gmail.com" class="w-full border rounded px-3 py-2 text-xs focus:ring-1 focus:ring-[#2a94f4]">
+            </div>
+
+            <div class="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200/80 rounded-lg px-2.5 py-2">
+              <span class="text-[11px] font-semibold text-slate-600">Quick Provider Preset:</span>
+              <div class="flex items-center gap-1.5">
+                <button type="button" onclick="applySenderProviderPreset('hostinger')" class="px-2 py-0.5 rounded bg-white hover:bg-blue-50 border border-slate-200 text-[11px] font-medium text-slate-700 cursor-pointer">Hostinger</button>
+                <button type="button" onclick="applySenderProviderPreset('gmail')" class="px-2 py-0.5 rounded bg-white hover:bg-rose-50 border border-rose-200 text-[11px] font-semibold text-rose-700 cursor-pointer">Gmail</button>
+                <button type="button" onclick="applySenderProviderPreset('outlook')" class="px-2 py-0.5 rounded bg-white hover:bg-sky-50 border border-sky-200 text-[11px] font-medium text-sky-700 cursor-pointer">Outlook / 365</button>
+              </div>
+            </div>
+            <div id="sender-gmail-hint" class="hidden text-[11px] bg-amber-50 border border-amber-200 text-amber-800 rounded-lg px-2.5 py-1.5">
+              For <b>Gmail</b>, enable 2-Step Verification on your Google Account and use a 16-character <b>App Password</b> below. Sent emails will automatically appear in Gmail&apos;s <b>Sent</b> folder.
             </div>
 
             <div>
@@ -2794,7 +2806,7 @@
             <input type="text" id="crm-add-title" placeholder="VP of Sales" class="w-full border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:border-[#2a94f4]">
           </div>
         </div>
-        <div class="grid grid-cols-3 gap-3">
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
             <label class="block text-[11px] font-semibold text-slate-600 mb-1">Stage</label>
             <select id="crm-add-stage" class="w-full border border-slate-200 rounded-xl px-2.5 py-2 bg-white">
@@ -3359,7 +3371,7 @@
         </button>
       </div>
       <div class="p-4 overflow-y-auto flex-1 space-y-3 text-xs">
-        <div id="cg-details-summary" class="grid grid-cols-3 gap-2"></div>
+        <div id="cg-details-summary" class="grid grid-cols-1 sm:grid-cols-3 gap-2"></div>
         <div class="border border-slate-200 rounded-xl overflow-hidden">
           <table class="w-full text-left text-xs">
             <thead class="bg-slate-50 text-slate-500 uppercase text-[10px] border-b border-slate-200">
@@ -3453,9 +3465,12 @@
     </div>
   </div>
 
+  <script src="/static/js/modules/auth.js?v=20261221a"></script>
+  <script src="/static/js/modules/senders.js?v=20261221a"></script>
+  <script src="/static/js/modules/crm.js?v=20261221a"></script>
   <script src="/static/js/modules/database_modal.js?v=20261218c"></script>
   <script src="/static/js/modules/outreach_enhancements.js?v=20261218c"></script>
-  <script src="/static/js/app.js?v=20261218c"></script>
+  <script src="/static/js/app.js?v=20261221a"></script>
   <script>
     lucide.createIcons();
   </script>

@@ -23,6 +23,10 @@ from databases.data_manager import (
     append_log_csv, get_session, update_session, is_email_bounced, add_bounced_email,
     is_email_unsubscribed,
 )
+try:
+    import task_queue
+except ImportError:
+    from backend import task_queue
 
 NETWORK_TIMEOUT_SECONDS = 30
 MAX_CONNECTION_ATTEMPTS = 2
@@ -224,10 +228,28 @@ def _imap_folder_name(list_line) -> str:
     parts = line.rsplit(" ", 1)
     return parts[-1].strip().strip('"') if parts else ""
 
+def _quote_imap_mailbox(folder: str) -> str:
+    clean = (folder or "").strip()
+    if not clean:
+        return clean
+    if clean.startswith('"') and clean.endswith('"'):
+        return clean
+    if any(ch in clean for ch in (" ", "\t", "(", ")", "{", "}", "%", "*")):
+        escaped = clean.replace("\\", "\\\\").replace('"', '\\"')
+        return f'"{escaped}"'
+    return clean
+
+
 def save_to_sent_folder(sender: dict, password: str, message: EmailMessage) -> bool:
-    """Save sent copy to IMAP Sent folder."""
-    if not sender.get("imap_server") or not password:
+    """Save sent copy to IMAP Sent folder (supports Gmail '[Gmail]/Sent Mail', Hostinger, Outlook)."""
+    imap_server = (sender.get("imap_server") or "").strip().lower()
+    smtp_server = (sender.get("smtp_server") or "").strip().lower()
+    if not imap_server or not password:
         return False
+    # Gmail's own SMTP server automatically places every sent email in [Gmail]/Sent Mail;
+    # skipping redundant APPEND avoids duplicate messages in Gmail Sent.
+    if "smtp.gmail.com" in smtp_server and "imap.gmail.com" in imap_server:
+        return True
     try:
         with imaplib.IMAP4_SSL(
             sender["imap_server"],
@@ -245,21 +267,30 @@ def save_to_sent_folder(sender: dict, password: str, message: EmailMessage) -> b
             if configured:
                 sent_candidates.append(configured)
 
+            # Prioritize folders explicitly tagged with IMAP \Sent attribute (e.g. "[Gmail]/Sent Mail")
+            flagged_sent = []
+            named_sent = []
             for row in folder_rows:
                 raw = row.decode("utf-8", errors="replace") if isinstance(row, bytes) else str(row)
                 name = _imap_folder_name(row)
                 if not name:
                     continue
-                if "\\sent" in raw.lower() or "sent" in name.lower():
-                    if name not in sent_candidates:
-                        sent_candidates.append(name)
+                if "\\sent" in raw.lower():
+                    flagged_sent.append(name)
+                elif "sent" in name.lower():
+                    named_sent.append(name)
+
+            for name in flagged_sent + named_sent + ["[Gmail]/Sent Mail", "INBOX.Sent", "Sent", "Sent Items"]:
+                if name and name not in sent_candidates:
+                    sent_candidates.append(name)
 
             for folder in sent_candidates:
-                sel_status, _ = mailbox.select(folder)
+                quoted = _quote_imap_mailbox(folder)
+                sel_status, _ = mailbox.select(quoted)
                 if sel_status != "OK":
                     continue
                 app_status, _ = mailbox.append(
-                    folder,
+                    quoted,
                     "\\Seen",
                     imaplib.Time2Internaldate(time.time()),
                     message.as_bytes(),
@@ -447,6 +478,7 @@ def run_sending_job(
         "logs": [],
         "dry_run": dry_run
     }
+    task_queue.publish_task_state("send", session_id, ACTIVE_TASKS[session_id])
 
     results = []
     sent_count = 0
@@ -458,7 +490,8 @@ def run_sending_job(
     _WORKER_SEMAPHORE.acquire()
     try:
         for idx, contact in enumerate(recipients):
-            if ACTIVE_TASKS[session_id].get("cancel_requested"):
+            if ACTIVE_TASKS[session_id].get("cancel_requested") or task_queue.is_task_cancelled("send", session_id):
+                ACTIVE_TASKS[session_id]["cancel_requested"] = True
                 break
             recipient_email = contact.get("email", "").strip().lower()
             if not recipient_email:
@@ -677,6 +710,7 @@ def run_sending_job(
         else:
             final_status = "completed" if failed_count == 0 else ("partial" if sent_count > 0 else "failed")
         ACTIVE_TASKS[session_id]["status"] = final_status
+        task_queue.publish_task_state("send", session_id, ACTIVE_TASKS[session_id])
 
         # Update session in data store
         update_session(session_id, {
@@ -700,6 +734,7 @@ def run_sending_job(
             "status": "failed",
             "details": str(e)
         })
+        task_queue.publish_task_state("send", session_id, ACTIVE_TASKS[session_id])
         update_session(session_id, {
             "status": "failed",
             "details": results
@@ -718,12 +753,14 @@ def run_sending_job(
 
 def cancel_sending_task(session_id: str) -> bool:
     """Signal an active background sending session to stop immediately."""
+    redis_cancelled = task_queue.request_task_cancel("send", session_id)
     task = ACTIVE_TASKS.get(session_id)
     if not task:
-        return False
+        return redis_cancelled
     task["cancel_requested"] = True
     if task.get("status") == "in_progress":
         task["status"] = "cancelling"
+    task_queue.publish_task_state("send", session_id, task)
     return True
 
 def start_sending_background(
@@ -746,28 +783,44 @@ def start_sending_background(
     body_b: str = "",
     business_hours_only: bool = False,
 ):
+    job_args = (
+        session_id,
+        sender_ids,
+        recipients,
+        subject_tpl,
+        body_tpl,
+        signature,
+        dry_run,
+        pause_seconds,
+        sender_passwords,
+        sender_batch_limits,
+        attachments,
+        tracking_base_url,
+        track_opens,
+        track_clicks,
+        ab_enabled,
+        subject_b,
+        body_b,
+        business_hours_only,
+    )
+    if task_queue.is_redis_enabled():
+        task_queue.publish_task_state("send", session_id, {
+            "session_id": session_id,
+            "total": len(recipients),
+            "processed": 0,
+            "sent": 0,
+            "failed": 0,
+            "status": "in_progress",
+            "current_recipient": "",
+            "logs": [],
+            "dry_run": dry_run,
+        })
+        if task_queue.enqueue_task(run_sending_job, *job_args, job_id=session_id):
+            return None
+
     thread = threading.Thread(
         target=run_sending_job,
-        args=(
-            session_id,
-            sender_ids,
-            recipients,
-            subject_tpl,
-            body_tpl,
-            signature,
-            dry_run,
-            pause_seconds,
-            sender_passwords,
-            sender_batch_limits,
-            attachments,
-            tracking_base_url,
-            track_opens,
-            track_clicks,
-            ab_enabled,
-            subject_b,
-            body_b,
-            business_hours_only,
-        ),
+        args=job_args,
         daemon=True
     )
     thread.start()

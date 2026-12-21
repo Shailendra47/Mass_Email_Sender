@@ -919,6 +919,12 @@ def start_async_validation(req: ValidateRequest, auth: bool = Depends(verify_adm
 def get_async_validation_status(job_id: str, auth: bool = Depends(verify_admin)):
     task = VALIDATION_TASKS.get(job_id)
     if not task:
+        try:
+            import task_queue
+        except ImportError:
+            from backend import task_queue
+        task = task_queue.get_task_state("validate", job_id)
+    if not task:
         raise HTTPException(status_code=404, detail="Validation job not found.")
     return task
 
@@ -1194,6 +1200,13 @@ def resume_interrupted_session(
 def get_send_status(session_id: str, auth: bool = Depends(verify_admin)):
     if session_id in ACTIVE_TASKS:
         return ACTIVE_TASKS[session_id]
+    try:
+        import task_queue
+    except ImportError:
+        from backend import task_queue
+    queued_state = task_queue.get_task_state("send", session_id)
+    if queued_state:
+        return queued_state
     session = get_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Session not found.")
@@ -1242,6 +1255,7 @@ def get_dashboard_stats(scope: Optional[str] = None, authorization: Optional[str
         "total_invalid_filtered": total_invalid
     }
 
+@app.get("/api/sessions")
 @app.get("/api/dashboard/sessions")
 def list_sessions(
     scope: Optional[str] = None,
@@ -1836,8 +1850,31 @@ def commit_validation_results(req: ValidateCommitRequest, authorization: Optiona
         "csv_removed": csv_removed,
     }
 
+def _paginate_items(items: list, page: Optional[int], limit: Optional[int]) -> tuple[list, dict]:
+    """Slice a list when page/limit are provided and return pagination metadata."""
+    total_filtered = len(items)
+    if page is None and limit is None:
+        return items, {"page": 1, "limit": total_filtered, "total_pages": 1, "filtered_total": total_filtered}
+    safe_limit = max(1, min(int(limit or 50), 500))
+    safe_page = max(1, int(page or 1))
+    total_pages = max(1, (total_filtered + safe_limit - 1) // safe_limit)
+    start = (safe_page - 1) * safe_limit
+    return items[start:start + safe_limit], {
+        "page": safe_page,
+        "limit": safe_limit,
+        "total_pages": total_pages,
+        "filtered_total": total_filtered,
+    }
+
+
 @app.get("/api/master/suppression")
-def get_master_suppression(authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
+def get_master_suppression(
+    q: Optional[str] = None,
+    page: Optional[int] = None,
+    limit: Optional[int] = None,
+    authorization: Optional[str] = Header(None),
+    auth: bool = Depends(verify_admin),
+):
     """Return invalid, bounced, and validated emails (all for Admin, own records for regular Users)."""
     invalid_list = list(get_invalid_emails().values())
     bounced_list = list(get_bounced_emails().values())
@@ -1847,12 +1884,76 @@ def get_master_suppression(authorization: Optional[str] = Header(None), auth: bo
         invalid_list = [x for x in invalid_list if (x.get("created_by") or "admin").strip().lower() == uname_l]
         bounced_list = [x for x in bounced_list if (x.get("created_by") or "admin").strip().lower() == uname_l]
         validated_list = [x for x in validated_list if (x.get("created_by") or "admin").strip().lower() == uname_l]
+
+    if q and q.strip():
+        ql = q.strip().lower()
+        invalid_list = [x for x in invalid_list if ql in (x.get("email") or "").lower() or ql in (x.get("reason") or "").lower()]
+        bounced_list = [x for x in bounced_list if ql in (x.get("email") or "").lower() or ql in (x.get("reason") or "").lower()]
+        validated_list = [x for x in validated_list if ql in (x.get("email") or "").lower() or ql in (x.get("group_name") or "").lower()]
+
+    invalid_sorted = sorted(invalid_list, key=lambda x: x.get("recorded_at", ""), reverse=True)
+    bounced_sorted = sorted(bounced_list, key=lambda x: x.get("bounced_at", ""), reverse=True)
+    validated_sorted = sorted(validated_list, key=lambda x: x.get("validated_at", ""), reverse=True)
+
+    inv_page, inv_meta = _paginate_items(invalid_sorted, page, limit)
+    bnc_page, bnc_meta = _paginate_items(bounced_sorted, page, limit)
+    val_page, val_meta = _paginate_items(validated_sorted, page, limit)
+
     return {
-        "invalid_emails": sorted(invalid_list, key=lambda x: x.get("recorded_at", ""), reverse=True),
-        "bounced_emails": sorted(bounced_list, key=lambda x: x.get("bounced_at", ""), reverse=True),
-        "validated_emails": sorted(validated_list, key=lambda x: x.get("validated_at", ""), reverse=True),
-        "validated_count": len(validated_list)
+        "invalid_emails": inv_page,
+        "bounced_emails": bnc_page,
+        "validated_emails": val_page,
+        "validated_count": len(validated_sorted),
+        "invalid_count": len(invalid_sorted),
+        "bounced_count": len(bounced_sorted),
+        "pagination": {"invalid": inv_meta, "bounced": bnc_meta, "validated": val_meta},
     }
+
+
+@app.get("/api/master/emails")
+def list_master_emails_paginated(
+    category: str = "all",
+    q: Optional[str] = None,
+    page: int = 1,
+    limit: int = 50,
+    authorization: Optional[str] = Header(None),
+    auth: bool = Depends(verify_admin),
+):
+    """Paginated & searchable master email list across invalid, bounced, and validated categories."""
+    cat = (category or "all").strip().lower()
+    if cat not in ("all", "invalid", "bounced", "validated"):
+        raise HTTPException(status_code=400, detail="Invalid category. Expected all, invalid, bounced, or validated.")
+
+    is_admin = _is_admin_auth(authorization)
+    uname_l = _get_username_from_auth(authorization).strip().lower()
+    ql = (q or "").strip().lower()
+
+    def _collect(rows: list[dict], kind: str, ts_field: str) -> list[dict]:
+        out = []
+        for x in rows:
+            if not is_admin and (x.get("created_by") or "admin").strip().lower() != uname_l:
+                continue
+            em = (x.get("email") or "").lower()
+            rsn = (x.get("reason") or x.get("group_name") or "").lower()
+            if ql and ql not in em and ql not in rsn:
+                continue
+            item = dict(x)
+            item["category"] = kind
+            item["timestamp"] = x.get(ts_field, "")
+            out.append(item)
+        return out
+
+    items: list[dict] = []
+    if cat in ("all", "invalid"):
+        items.extend(_collect(list(get_invalid_emails().values()), "invalid", "recorded_at"))
+    if cat in ("all", "bounced"):
+        items.extend(_collect(list(get_bounced_emails().values()), "bounced", "bounced_at"))
+    if cat in ("all", "validated"):
+        items.extend(_collect(list(get_validated_emails().values()), "validated", "validated_at"))
+
+    items.sort(key=lambda x: x.get("timestamp", ""), reverse=True)
+    paged, meta = _paginate_items(items, page, limit)
+    return {"items": paged, "total": len(items), **meta}
 
 @app.delete("/api/master/emails/{category}")
 def clear_master_emails(category: str, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
@@ -2191,7 +2292,15 @@ def get_master_overview(authorization: Optional[str] = Header(None), auth: bool 
 
 
 @app.get("/api/crm/leads")
-def get_admin_crm_leads(authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
+def get_admin_crm_leads(
+    q: Optional[str] = None,
+    stage: Optional[str] = None,
+    warmth: Optional[str] = None,
+    page: Optional[int] = None,
+    limit: Optional[int] = None,
+    authorization: Optional[str] = Header(None),
+    auth: bool = Depends(verify_admin),
+):
     """Aggregate all project prospects, dispatch activity, validated & bounced data for the CRM pipeline."""
     groups = get_groups()
     sessions = get_sessions()
@@ -2297,7 +2406,38 @@ def get_admin_crm_leads(authorization: Optional[str] = Header(None), auth: bool 
         "total_sent": sum(int(s.get("sent_count", 0) or 0) for s in sessions),
     }
 
-    return {"leads": leads_list, "summary": stage_counts, "project_info": project_info, "total": len(leads_list)}
+    total_all = len(leads_list)
+    filtered_leads = leads_list
+    if stage and stage.strip():
+        st_f = stage.strip()
+        if st_f == "Validated":
+            filtered_leads = [l for l in filtered_leads if l.get("is_validated")]
+        elif st_f == "Bounced":
+            filtered_leads = [l for l in filtered_leads if l.get("is_bounced")]
+        else:
+            filtered_leads = [l for l in filtered_leads if (l.get("stage") or "New") == st_f]
+    if warmth and warmth.strip():
+        w_f = warmth.strip()
+        filtered_leads = [l for l in filtered_leads if (l.get("warmth") or "Warm") == w_f]
+    if q and q.strip():
+        ql = q.strip().lower()
+        filtered_leads = [
+            l for l in filtered_leads
+            if ql in (l.get("email") or "").lower()
+            or ql in (l.get("name") or "").lower()
+            or ql in (l.get("company") or "").lower()
+            or ql in (l.get("tags") or "").lower()
+            or ql in (l.get("group_name") or "").lower()
+        ]
+
+    paged_leads, meta = _paginate_items(filtered_leads, page, limit)
+    return {
+        "leads": paged_leads,
+        "summary": stage_counts,
+        "project_info": project_info,
+        "total": total_all,
+        **meta,
+    }
 
 
 @app.post("/api/crm/leads")
