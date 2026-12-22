@@ -48,5 +48,15 @@
     "role": "User",
     "is_active": true,
     "created_at": "2026-12-15T17:05:49+05:30"
+  },
+  {
+    "id": "u-d5be0d63",
+    "username": "ReeyaBDE",
+    "password": "pbkdf2$aa870100ecb00d87e260b612aeafcd59$8aa6cae0c1145457fdff8c5a095c1c2f512e5648a89b081e75a0a338a481b2cf",
+    "full_name": "Reeya Kumari",
+    "email": "reeya.profilent@gmail.com",
+    "role": "User",
+    "is_active": true,
+    "created_at": "2026-12-21T16:10:18+05:30"
   }
 ]

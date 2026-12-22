@@ -1731,6 +1731,19 @@ async function triggerValidateThenSend() {
     currentValidatedResults = data;
     (data.valid_emails || []).forEach(v => validatedInvalidEmails.delete((v.email || "").trim().toLowerCase()));
     (data.invalid_emails || []).forEach(v => validatedInvalidEmails.add((v.email || "").trim().toLowerCase()));
+    if (activeCampaignItemId) {
+      const camp = campaignItems.find(c => c.id === activeCampaignItemId);
+      if (camp) {
+        camp.isValidated = true;
+        camp.validatedGroupId = camp.groupId || "";
+        camp.validatedCount = data.valid_count || 0;
+        saveCampaignItemsToStorage();
+        persistCampaignToServer(camp);
+        syncComposeValidationButtonState(camp);
+      }
+    } else {
+      syncComposeValidationButtonState(null);
+    }
 
     if (validPill) validPill.textContent = `${data.valid_count} Valid`;
     if (invalidPill) invalidPill.textContent = `${data.invalid_count} Invalid`;
@@ -1822,8 +1835,8 @@ async function triggerValidateThenSend() {
 
 function closeValidationPanel() {
   document.getElementById("compose-validation-results").classList.add("hidden");
-  const valBtn = document.getElementById("btn-validate-send");
-  if (valBtn) valBtn.classList.remove("hidden");
+  const activeCamp = activeCampaignItemId ? campaignItems.find(c => c.id === activeCampaignItemId) : null;
+  syncComposeValidationButtonState(activeCamp);
 }
 
 async function proceedSendValidatedOnly() {
@@ -1965,7 +1978,8 @@ async function initiateSendingJob({ type, recipients, senderIds, senderPasswords
         notifyMasterDashboard(`Scheduled "${campaignName || 'Campaign'}"`);
         alert(`✅ Email Dispatch Scheduled Successfully!\nScheduled for: ${scheduledTime} (${timezone})\nTarget: ${groupName || recipients.length + ' recipients'}`);
         await loadScheduledJobs();
-        switchTab("dashboard");
+        closeCampaignComposeModal(true);
+        switchTab(isCurrentUserAdmin() ? "master" : "compose");
       } else {
         alert("Scheduling error: " + (data.detail || "Failed to schedule job"));
       }
@@ -2042,6 +2056,10 @@ async function initiateSendingJob({ type, recipients, senderIds, senderPasswords
       pendingCampaignItem = null;
     }
     if (activeCampaignItemId) {
+      if (pendingCampaignItem && pendingCampaignItem.id === activeCampaignItemId) {
+        campaignItems.unshift(pendingCampaignItem);
+        pendingCampaignItem = null;
+      }
       const campItem = campaignItems.find(c => c.id === activeCampaignItemId);
       if (campItem) {
         if (campaignName) campItem.name = campaignName;
@@ -2055,6 +2073,7 @@ async function initiateSendingJob({ type, recipients, senderIds, senderPasswords
         campItem.lastSessionId = activeSessionId;
         campItem.isActive = true;
         saveCampaignItemsToStorage();
+        if (typeof persistCampaignToServer === "function") persistCampaignToServer(campItem, true);
         renderCampaignItems();
       }
     }
@@ -2147,7 +2166,9 @@ function pollSendingStatus(sessionId, total) {
 function closeProgressModal() {
   document.getElementById("modal-sending-progress").classList.add("hidden");
   if (activePollingInterval) clearInterval(activePollingInterval);
-  switchTab("dashboard");
+  closeCampaignComposeModal(true);
+  loadDashboardData();
+  switchTab(isCurrentUserAdmin() ? "master" : "compose");
 }
 
 // ==========================================
@@ -3786,6 +3807,8 @@ function onGroupSelected(groupId) {
 
   // Update contacts table with this group's contacts
   renderGroupContactsTable(group.contacts || []);
+  const activeCamp = activeCampaignItemId ? campaignItems.find(c => c.id === activeCampaignItemId) : null;
+  syncComposeValidationButtonState(activeCamp);
 }
 
 async function openGroupInContactsCsv(groupId, groupName, event) {
@@ -3883,27 +3906,40 @@ function renderGroupCards(groupsOverride = null, isFiltered = false) {
   if (currentSidebarSectionKey === "contacts") updateSidebarPageSummary("contacts");
 }
 
-function renderGroupContactsTable(contactsList) {
+let _renderedContactsCache = [];
+let _renderedContactsLimit = 250;
+
+function renderGroupContactsTable(contactsList, appendMore = false) {
   const tbody = document.getElementById("contacts-table-body");
   if (!tbody) return;
-  tbody.innerHTML = "";
-
-  contactsList.forEach((c, idx) => {
-    const tr = document.createElement("tr");
-    tr.className = "hover:bg-gray-50";
-    tr.innerHTML = `
+  if (!appendMore) {
+    _renderedContactsCache = Array.isArray(contactsList) ? contactsList : [];
+    _renderedContactsLimit = 250;
+  } else {
+    _renderedContactsLimit += 250;
+  }
+  const total = _renderedContactsCache.length;
+  const visible = _renderedContactsCache.slice(0, _renderedContactsLimit);
+  const rowsHtml = visible.map((c, idx) => `
+    <tr class="hover:bg-gray-50">
       <td class="px-4 py-2.5">
-        <input type="checkbox" class="contact-row-check rounded text-[#2a94f4]" value="${c.email}" data-idx="${idx}" onchange="updateContactsSelectionCount()">
+        <input type="checkbox" class="contact-row-check rounded text-[#2a94f4]" value="${escapeHtml(c.email || '')}" data-idx="${idx}" onchange="updateContactsSelectionCount()">
       </td>
-      <td class="px-4 py-2.5 font-mono text-gray-900">${c.email}</td>
-      <td class="px-4 py-2.5 text-gray-700">${c.first_name || '-'}</td>
-      <td class="px-4 py-2.5 text-gray-700">${c.last_name || '-'}</td>
-      <td class="px-4 py-2.5 text-gray-700 font-medium">${c.company_name || '-'}</td>
-      <td class="px-4 py-2.5 text-gray-500">${c.job_title || '-'}</td>
-      <td class="px-4 py-2.5 text-gray-500">${c.website || '-'}</td>
-    `;
-    tbody.appendChild(tr);
-  });
+      <td class="px-4 py-2.5 font-mono text-gray-900">${escapeHtml(c.email || '')}</td>
+      <td class="px-4 py-2.5 text-gray-700">${escapeHtml(c.first_name || '-')}</td>
+      <td class="px-4 py-2.5 text-gray-700">${escapeHtml(c.last_name || '-')}</td>
+      <td class="px-4 py-2.5 text-gray-700 font-medium">${escapeHtml(c.company_name || '-')}</td>
+      <td class="px-4 py-2.5 text-gray-500">${escapeHtml(c.job_title || '-')}</td>
+      <td class="px-4 py-2.5 text-gray-500">${escapeHtml(c.website || '-')}</td>
+    </tr>
+  `).join("");
+  const moreHtml = total > visible.length
+    ? `<tr><td colspan="7" class="px-4 py-3 text-center bg-slate-50/70">
+         <span class="text-xs text-slate-500 mr-2">Showing ${visible.length} of ${total} contacts</span>
+         <button type="button" onclick="renderGroupContactsTable(null, true)" class="px-3 py-1 rounded-lg bg-white hover:bg-blue-50 text-[#2a94f4] border border-blue-200 text-xs font-semibold cursor-pointer">Load 250 More</button>
+       </td></tr>`
+    : "";
+  tbody.innerHTML = rowsHtml + moreHtml;
 }
 
 function selectGroupForCompose(groupId) {
@@ -3924,7 +3960,19 @@ async function deleteGroupById(groupId) {
       headers: getAuthHeaders()
     });
     if (res.ok) {
-      await loadGroups();
+      allGroups = (allGroups || []).filter(g => g.id !== groupId);
+      const select = document.getElementById("compose-group-select");
+      if (select) {
+        const opt = Array.from(select.options).find(o => o.value === groupId);
+        if (opt) opt.remove();
+      }
+      renderGroupCards();
+      renderSidebarGroups();
+      if (allGroups.length > 0 && select && select.value) {
+        onGroupSelected(select.value);
+      } else {
+        renderGroupContactsTable([]);
+      }
     }
   } catch (err) {
     alert("Error deleting group: " + err.message);
@@ -4753,7 +4801,7 @@ async function dispatchFollowUpAction() {
         alert(`🚀 Follow-up dispatched to ${data.recipients_count} recipients!`);
         await loadDashboardData();
       }
-      switchTab("dashboard");
+      switchTab(isCurrentUserAdmin() ? "master" : "compose");
     } else {
       alert("Follow-up error: " + (data.detail || "Failed to dispatch follow-up."));
     }
@@ -4865,6 +4913,21 @@ function confirmCreateCampaignName() {
   openCampaignComposeModal(pendingCampaignItem.id);
 }
 
+function syncComposeValidationButtonState(item) {
+  const valBtn = document.getElementById("btn-validate-send");
+  const doneBadge = document.getElementById("compose-already-validated-badge");
+  const groupSel = document.getElementById("compose-group-select");
+  const currentGroupId = (groupSel && groupSel.value) || (item && item.groupId) || "";
+  const selectedGroup = currentGroupId ? (allGroups || []).find(g => g.id === currentGroupId) : null;
+
+  const isGroupValidated = !!(selectedGroup && selectedGroup.is_validated_group);
+  const isCampValidated = !!(item && item.isValidated && (!item.validatedGroupId || item.validatedGroupId === currentGroupId));
+  const alreadyValidated = isGroupValidated || isCampValidated;
+
+  if (valBtn) valBtn.classList.toggle("hidden", alreadyValidated);
+  if (doneBadge) doneBadge.classList.toggle("hidden", !alreadyValidated);
+}
+
 function openCampaignComposeModal(id) {
   const item = campaignItems.find(c => c.id === id) || (pendingCampaignItem && pendingCampaignItem.id === id ? pendingCampaignItem : null);
   if (item) {
@@ -4894,8 +4957,7 @@ function openCampaignComposeModal(id) {
   renderComposeAttachments();
   const valPanel = document.getElementById("compose-validation-results");
   if (valPanel) valPanel.classList.add("hidden");
-  const valBtn = document.getElementById("btn-validate-send");
-  if (valBtn) valBtn.classList.remove("hidden");
+  syncComposeValidationButtonState(item);
   setComposeStepUI(1);
 
   const modal = document.getElementById("modal-campaign-compose");
@@ -5229,7 +5291,7 @@ function toggleCampaignActive(id, event) {
 
   item.isActive = false;
   saveCampaignItemsToStorage();
-  if (typeof deleteCampaignFromServer === "function") deleteCampaignFromServer(id);
+  if (typeof persistCampaignToServer === "function") persistCampaignToServer(item);
   renderCampaignItems();
   renderComposeSendersList();
   notifyMasterDashboard(`"${item.name}" is now Inactive`);
@@ -5248,7 +5310,7 @@ function editCampaignName(id, event) {
   }
   item.name = trimmed;
   saveCampaignItemsToStorage();
-  if (typeof deleteCampaignFromServer === "function") deleteCampaignFromServer(id);
+  if (typeof persistCampaignToServer === "function") persistCampaignToServer(item);
   renderCampaignItems();
   notifyMasterDashboard(`Renamed campaign to "${trimmed}"`, { blink: false });
 }
@@ -5339,20 +5401,45 @@ document.addEventListener("click", (e) => {
   if (_bypassCampaignLeaveGuard || !isCreatingCampaignActive()) return;
   const target = e.target;
   if (!target || typeof target.closest !== "function") return;
+  // Ignore clicks on detached nodes (e.g., buttons re-rendered during their own onclick)
+  if (!document.contains(target)) return;
+  // Never trigger leave guard while any fixed modal/dialog overlay is open
+  const openOverlay = Array.from(document.querySelectorAll(".fixed.inset-0:not(.hidden)")).some(
+    el => el.id !== "modal-campaign-compose" && el.id !== "inline-campaign-compose-host"
+  );
+  if (openOverlay) return;
   if (
     target.closest("#inline-campaign-compose-host") ||
     target.closest("#modal-campaign-compose") ||
     target.closest("#campaign-unsaved-modal") ||
-    target.closest("#custom-dialog-modal") ||
+    target.closest("#modal-custom-alert") ||
     target.closest("#modal-csv-mapping") ||
     target.closest("#edit-group-modal") ||
     target.closest("#modal-ai-draft") ||
     target.closest("#modal-templates") ||
     target.closest("#modal-user-guide") ||
-    target.closest("#modal-database") ||
-    target.closest("#modal-auth") ||
-    target.closest("#modal-sender-password") ||
-    target.closest("#master-group-log-modal")
+    target.closest("#modal-database-dashboard") ||
+    target.closest("#login-modal") ||
+    target.closest("#modal-master-login") ||
+    target.closest("#modal-sender") ||
+    target.closest("#modal-bulk-senders") ||
+    target.closest("#modal-email-replies") ||
+    target.closest("#modal-preview") ||
+    target.closest("#modal-sending-progress") ||
+    target.closest("#modal-session-detail") ||
+    target.closest("#modal-follow-up") ||
+    target.closest("#modal-group-emails-preview") ||
+    target.closest("#modal-master-group-log") ||
+    target.closest("#campaign-full-details-modal") ||
+    target.closest("#campaign-group-details-modal") ||
+    target.closest("#modal-crm-add-lead") ||
+    target.closest("#modal-crm-lead-detail") ||
+    target.closest("#modal-user-form") ||
+    target.closest("#modal-user-details") ||
+    target.closest("#modal-assign-user-groups") ||
+    target.closest("#modal-user-campaign-form") ||
+    target.closest("#modal-campaign-name-prompt") ||
+    target.closest("#modal-ngrok")
   ) {
     return;
   }
@@ -5475,15 +5562,42 @@ function closeCampaignFullDetailsModal() {
   if (modal) modal.classList.add("hidden");
 }
 
-function showCampaignDetailsAlert(campaignId, event, fromActionBtn = false) {
+async function showCampaignDetailsAlert(campaignId, event, fromActionBtn = false) {
   if (!fromActionBtn && event && event.target && event.target.closest("button")) return;
   if (fromActionBtn && event) event.stopPropagation();
   const c = campaignItems.find(x => x.id === campaignId);
   if (!c) return;
 
-  const sessions = Array.isArray(lastCampaignResultsSessions) ? lastCampaignResultsSessions : [];
-  const campNameLower = (c.name || "").trim().toLowerCase();
-  const matching = sessions.filter(s => ((s.campaign_name || s.name || "").trim().toLowerCase()) === campNameLower || (c.lastSessionId && s.id === c.lastSessionId) || (c.last_session_id && s.id === c.last_session_id));
+  const _findMatchingSessions = (sessArr) => {
+    const campNameLower = (c.name || "").trim().toLowerCase();
+    let m = (sessArr || []).filter(s =>
+      (c.lastSessionId && s.id === c.lastSessionId) ||
+      (c.last_session_id && s.id === c.last_session_id) ||
+      (s.campaign_id && s.campaign_id === c.id) ||
+      (campNameLower && ((s.campaign_name || s.name || "").trim().toLowerCase()) === campNameLower)
+    );
+    const campGroupId = c.groupId || c.group_id || "";
+    if (m.length === 0 && campGroupId) {
+      m = (sessArr || []).filter(s => s.group_id === campGroupId);
+    }
+    return m;
+  };
+
+  let sessions = Array.isArray(lastCampaignResultsSessions) ? lastCampaignResultsSessions : [];
+  let matching = _findMatchingSessions(sessions);
+  // Always refresh sessions from server if no match found in cached list (or cache empty)
+  if (matching.length === 0 || sessions.length === 0) {
+    try {
+      const scope = (masterUnlocked && authToken) ? "all" : "user";
+      const sRes = await fetch(`/api/dashboard/sessions?scope=${scope}`, { headers: getAuthHeaders() });
+      if (sRes.ok) {
+        const fetched = await sRes.json();
+        lastCampaignResultsSessions = Array.isArray(fetched) ? fetched : [];
+        sessions = lastCampaignResultsSessions;
+        matching = _findMatchingSessions(sessions);
+      }
+    } catch (e) {}
+  }
   const latestSess = matching[0] || null;
 
   const targetGroupId = c.groupId || c.group_id || (latestSess && latestSess.group_id) || "";
@@ -5686,7 +5800,7 @@ function syncActiveCampaignFromInputs() {
   if (titleEl && item.name) titleEl.textContent = item.name;
 
   saveCampaignItemsToStorage();
-  if (typeof deleteCampaignFromServer === "function") deleteCampaignFromServer(id);
+  if (typeof persistCampaignToServer === "function") persistCampaignToServer(item);
   renderCampaignItems();
 }
 
@@ -5777,8 +5891,20 @@ function renderCampaignItems() {
   if (mainList) {
     const sessions = Array.isArray(lastCampaignResultsSessions) ? lastCampaignResultsSessions : [];
     const matchedSessionIds = new Set();
+    const sessionsById = new Map();
     const sessionsByName = new Map();
+    const sessionsByCampaignId = new Map();
+    const sessionsByGroupId = new Map();
     sessions.forEach(s => {
+      if (s.id) sessionsById.set(s.id, s);
+      if (s.campaign_id) {
+        if (!sessionsByCampaignId.has(s.campaign_id)) sessionsByCampaignId.set(s.campaign_id, []);
+        sessionsByCampaignId.get(s.campaign_id).push(s);
+      }
+      if (s.group_id) {
+        if (!sessionsByGroupId.has(s.group_id)) sessionsByGroupId.set(s.group_id, []);
+        sessionsByGroupId.get(s.group_id).push(s);
+      }
       const sName = (s.campaign_name || s.name || "").trim().toLowerCase();
       if (!sName) return;
       if (!sessionsByName.has(sName)) sessionsByName.set(sName, []);
@@ -5803,7 +5929,22 @@ function renderCampaignItems() {
     const campaignRowsHtml = filtered.map(c => {
       const isSelected = c.id === activeCampaignItemId;
       const campNameLower = (c.name || "").trim().toLowerCase();
-      const matchingSessions = campNameLower ? (sessionsByName.get(campNameLower) || []) : [];
+      const seenIds = new Set();
+      let matchingSessions = [];
+      const _addSess = (s) => {
+        if (s && s.id && !seenIds.has(s.id)) {
+          seenIds.add(s.id);
+          matchingSessions.push(s);
+        }
+      };
+      if (c.lastSessionId && sessionsById.has(c.lastSessionId)) _addSess(sessionsById.get(c.lastSessionId));
+      if (c.last_session_id && sessionsById.has(c.last_session_id)) _addSess(sessionsById.get(c.last_session_id));
+      (sessionsByCampaignId.get(c.id) || []).forEach(_addSess);
+      if (campNameLower) (sessionsByName.get(campNameLower) || []).forEach(_addSess);
+      const campGroupId = c.groupId || c.group_id || "";
+      if (matchingSessions.length === 0 && campGroupId) {
+        (sessionsByGroupId.get(campGroupId) || []).forEach(_addSess);
+      }
       matchingSessions.forEach(s => matchedSessionIds.add(s.id));
 
       const latestSess = matchingSessions[0] || null;

@@ -218,14 +218,10 @@ def validate_emails_batch(emails: list[str], check_mx: bool = True) -> dict:
 
 
 VALIDATION_TASKS: dict[str, dict] = {}
-try:
-    import task_queue
-except ImportError:
-    from backend import task_queue
 
 
 def run_validation_job(job_id: str, unique_emails: list[str], check_mx: bool = True, chunk_size: int = 100) -> dict:
-    """Execute chunked email validation and publish live progress."""
+    """Execute chunked email validation and track live progress."""
     total = len(unique_emails)
     if job_id not in VALIDATION_TASKS:
         VALIDATION_TASKS[job_id] = {
@@ -250,16 +246,13 @@ def run_validation_job(job_id: str, unique_emails: list[str], check_mx: bool = T
             VALIDATION_TASKS[job_id]["processed"] = min(total, start + len(chunk))
             VALIDATION_TASKS[job_id]["valid_count"] = len(valid_all)
             VALIDATION_TASKS[job_id]["invalid_count"] = len(invalid_all)
-            task_queue.publish_task_state("validate", job_id, VALIDATION_TASKS[job_id])
         VALIDATION_TASKS[job_id]["valid_emails"] = valid_all
         VALIDATION_TASKS[job_id]["invalid_emails"] = invalid_all
         VALIDATION_TASKS[job_id]["all_results"] = valid_all + invalid_all
         VALIDATION_TASKS[job_id]["status"] = "completed"
-        task_queue.publish_task_state("validate", job_id, VALIDATION_TASKS[job_id])
     except Exception as e:
         VALIDATION_TASKS[job_id]["status"] = "error"
         VALIDATION_TASKS[job_id]["error"] = str(e)
-        task_queue.publish_task_state("validate", job_id, VALIDATION_TASKS[job_id])
     return VALIDATION_TASKS[job_id]
 
 
@@ -285,12 +278,10 @@ def start_validation_background(job_id: str, emails: list[str], check_mx: bool =
         "invalid_emails": [],
         "all_results": [],
     }
-    task_queue.publish_task_state("validate", job_id, VALIDATION_TASKS[job_id])
 
-    if not task_queue.enqueue_task(run_validation_job, job_id, unique_emails, check_mx, chunk_size, job_id=job_id):
-        threading.Thread(
-            target=run_validation_job,
-            args=(job_id, unique_emails, check_mx, chunk_size),
-            daemon=True,
-        ).start()
+    threading.Thread(
+        target=run_validation_job,
+        args=(job_id, unique_emails, check_mx, chunk_size),
+        daemon=True,
+    ).start()
     return {"job_id": job_id, "total": total, "status": "in_progress"}

@@ -18,7 +18,6 @@ sys.path.insert(0, str(ROOT / "backend"))
 
 from fastapi.testclient import TestClient  # noqa: E402
 from backend.app import app  # noqa: E402
-from backend import task_queue  # noqa: E402
 from backend.validator_engine import run_validation_job, VALIDATION_TASKS  # noqa: E402
 
 
@@ -72,21 +71,13 @@ def test_js_syntax_and_no_duplicate_functions():
     print(f"[PASS] All {len(js_files)} JS files passed syntax & deduplication checks" + (" (with node --check)" if node_bin else ""))
 
 
-def test_task_queue_fallback_and_validation_job():
-    # Without REDIS_URL set, task_queue must gracefully report disabled and fall back
-    prev_url = os.environ.pop("REDIS_URL", None)
-    try:
-        assert not task_queue.is_redis_enabled(), "Expected Redis to be disabled when REDIS_URL is unset"
-        assert not task_queue.enqueue_task(lambda: None, job_id="noop"), "enqueue_task should return False when disabled"
-        res = run_validation_job("test-val-ui-1", ["alice@gmail.com", "invalid-email"], check_mx=False, chunk_size=10)
-        assert res["status"] == "completed"
-        assert res["valid_count"] == 1
-        assert res["invalid_count"] == 1
-        assert VALIDATION_TASKS["test-val-ui-1"]["processed"] == 2
-    finally:
-        if prev_url is not None:
-            os.environ["REDIS_URL"] = prev_url
-    print("[PASS] task_queue fallback and run_validation_job verified")
+def test_validation_job():
+    res = run_validation_job("test-val-ui-1", ["alice@gmail.com", "invalid-email"], check_mx=False, chunk_size=10)
+    assert res["status"] == "completed"
+    assert res["valid_count"] == 1
+    assert res["invalid_count"] == 1
+    assert VALIDATION_TASKS["test-val-ui-1"]["processed"] == 2
+    print("[PASS] run_validation_job verified")
 
 
 def _get_admin_token(client: TestClient) -> str:
@@ -95,6 +86,71 @@ def _get_admin_token(client: TestClient) -> str:
     resp = client.post("/api/login", json={"username": admin_user, "password": admin_pass})
     assert resp.status_code == 200, f"Admin login failed: {resp.text}"
     return resp.json()["token"]
+
+
+def test_admin_vs_user_sender_scoping():
+    from databases.data_manager import (
+        add_sender, get_senders_for_user, update_sender_for_user, delete_sender_for_user, delete_sender
+    )
+    admin_sender = add_sender({
+        "email": "global-scope-test@example.com",
+        "display_name": "Global Original",
+        "max_emails": 100,
+        "created_by": "Admin",
+    })
+    sid = admin_sender["id"]
+    user_private = add_sender({
+        "email": "usera-private-test@example.com",
+        "display_name": "UserA Only",
+        "max_emails": 50,
+        "created_by": "user_a",
+    })
+    pid = user_private["id"]
+    try:
+        # Both user_a and user_b see Admin's sender; only user_a sees user_a's private sender
+        ua_list = {s["id"]: s for s in get_senders_for_user("user_a", is_admin=False)}
+        ub_list = {s["id"]: s for s in get_senders_for_user("user_b", is_admin=False)}
+        assert sid in ua_list and sid in ub_list
+        assert pid in ua_list and pid not in ub_list
+
+        # User A edits Admin's sender -> only User A sees the override
+        update_sender_for_user(sid, {"display_name": "UserA Custom", "max_emails": 25}, "user_a", is_admin=False)
+        ua_after = {s["id"]: s for s in get_senders_for_user("user_a", is_admin=False)}
+        ub_after = {s["id"]: s for s in get_senders_for_user("user_b", is_admin=False)}
+        adm_after = {s["id"]: s for s in get_senders_for_user("Admin", is_admin=True)}
+        assert ua_after[sid]["display_name"] == "UserA Custom" and ua_after[sid]["max_emails"] == 25
+        assert ub_after[sid]["display_name"] == "Global Original" and ub_after[sid]["max_emails"] == 100
+        assert adm_after[sid]["display_name"] == "Global Original"
+
+        # Admin updates Admin's sender -> propagates to all users
+        update_sender_for_user(sid, {"display_name": "Admin Updated Global"}, "Admin", is_admin=True)
+        assert {s["id"]: s for s in get_senders_for_user("user_a", is_admin=False)}[sid]["display_name"] == "Admin Updated Global"
+        assert {s["id"]: s for s in get_senders_for_user("user_b", is_admin=False)}[sid]["display_name"] == "Admin Updated Global"
+
+        # User A deletes Admin's sender -> hidden only for User A
+        delete_sender_for_user(sid, "user_a", is_admin=False)
+        assert sid not in {s["id"]: s for s in get_senders_for_user("user_a", is_admin=False)}
+        assert sid in {s["id"]: s for s in get_senders_for_user("user_b", is_admin=False)}
+        assert sid in {s["id"]: s for s in get_senders_for_user("Admin", is_admin=True)}
+        print("[PASS] Admin-global vs User-local sender scoping verified")
+    finally:
+        delete_sender(sid)
+        delete_sender(pid)
+
+
+def test_single_device_session_enforcement():
+    client = TestClient(app)
+    token_device_1 = _get_admin_token(client)
+    assert client.get("/api/me", headers={"Authorization": f"Bearer {token_device_1}"}).status_code == 200
+
+    # Logging in again with the same credentials invalidates Device 1's token
+    token_device_2 = _get_admin_token(client)
+    assert token_device_2 != token_device_1
+    r1 = client.get("/api/me", headers={"Authorization": f"Bearer {token_device_1}"})
+    r2 = client.get("/api/me", headers={"Authorization": f"Bearer {token_device_2}"})
+    assert r1.status_code == 401, f"Expected Device 1 token to be invalidated (401), got {r1.status_code}"
+    assert r2.status_code == 200, f"Expected Device 2 token to be active (200), got {r2.status_code}"
+    print("[PASS] Single-device session enforcement verified (new login invalidates previous device)")
 
 
 def test_server_side_pagination_and_search():
@@ -226,7 +282,9 @@ def test_optional_playwright_e2e():
 if __name__ == "__main__":
     test_index_serves_modular_scripts_and_assets()
     test_js_syntax_and_no_duplicate_functions()
-    test_task_queue_fallback_and_validation_job()
+    test_validation_job()
     test_server_side_pagination_and_search()
+    test_single_device_session_enforcement()
+    test_admin_vs_user_sender_scoping()
     test_optional_playwright_e2e()
     print("\nALL UI MODULE TESTS PASSED!")

@@ -20,13 +20,9 @@ import threading
 
 from databases.data_manager import (
     get_senders, increment_daily_count, load_daily_counts,
-    append_log_csv, get_session, update_session, is_email_bounced, add_bounced_email,
-    is_email_unsubscribed,
+    append_log_csv, get_session, update_session, get_bounced_emails, add_bounced_email,
+    get_unsubscribed_emails,
 )
-try:
-    import task_queue
-except ImportError:
-    from backend import task_queue
 
 NETWORK_TIMEOUT_SECONDS = 30
 MAX_CONNECTION_ATTEMPTS = 2
@@ -301,42 +297,81 @@ def save_to_sent_folder(sender: dict, password: str, message: EmailMessage) -> b
         print(f"[IMAP] Notice: Could not save copy to sent folder: {e}")
     return False
 
-def test_smtp_connection(sender: dict, password: str) -> tuple[bool, str]:
-    """Test connection and authentication to the SMTP server."""
-    port = int(sender.get("smtp_port", 465))
-    server = sender.get("smtp_server", "smtp.hostinger.com")
-    context = ssl.create_default_context()
-
+def _connect_smtp_once(server: str, port: int, email_addr: str, password: str, timeout: int):
+    """Open and authenticate a single SMTP connection, closing socket on failure."""
+    smtp = None
     try:
-        if port == 465:
-            with smtplib.SMTP_SSL(server, port, context=context, timeout=15) as smtp:
-                smtp.login(sender["email"], password)
-                return True, "SMTP connection and authentication successful!"
+        if int(port) == 465:
+            smtp = smtplib.SMTP_SSL(server, 465, context=_SSL_CONTEXT, timeout=timeout)
         else:
-            with smtplib.SMTP(server, port, timeout=15) as smtp:
-                smtp.ehlo()
-                smtp.starttls(context=context)
-                smtp.ehlo()
-                smtp.login(sender["email"], password)
-                return True, "SMTP connection and authentication successful (STARTTLS)!"
-    except smtplib.SMTPAuthenticationError as e:
-        return False, f"Authentication failed: Invalid email or password ({e.smtp_code}: {e.smtp_error.decode() if isinstance(e.smtp_error, bytes) else e.smtp_error})"
-    except Exception as e:
-        return False, f"Connection failed: {type(e).__name__}: {str(e)}"
+            smtp = smtplib.SMTP(server, int(port), timeout=timeout)
+            smtp.ehlo()
+            smtp.starttls(context=_SSL_CONTEXT)
+            smtp.ehlo()
+        smtp.login(email_addr, password)
+        return smtp
+    except Exception:
+        if smtp is not None:
+            try:
+                smtp.close()
+            except Exception:
+                pass
+        raise
+
+
+def _smtp_port_candidates(configured_port: int) -> list[int]:
+    ports = [int(configured_port or 465)]
+    for fallback in (587, 465):
+        if fallback not in ports:
+            ports.append(fallback)
+    return ports
+
+
+def test_smtp_connection(sender: dict, password: str) -> tuple[bool, str]:
+    """Test connection and authentication to the SMTP server (with 465/587 TLS fallback)."""
+    port = int(sender.get("smtp_port", 465) or 465)
+    server = sender.get("smtp_server", "smtp.hostinger.com")
+    last_err = None
+
+    for idx, cand_port in enumerate(_smtp_port_candidates(port)):
+        try:
+            smtp = _connect_smtp_once(server, cand_port, sender["email"], password, timeout=15)
+            try:
+                smtp.quit()
+            except Exception:
+                pass
+            mode = "SSL" if cand_port == 465 else "STARTTLS"
+            if idx == 0:
+                return True, f"SMTP connection and authentication successful ({mode} port {cand_port})!"
+            return True, f"SMTP connection successful via fallback ({mode} port {cand_port})!"
+        except smtplib.SMTPAuthenticationError as e:
+            return False, f"Authentication failed: Invalid email or password ({e.smtp_code}: {e.smtp_error.decode() if isinstance(e.smtp_error, bytes) else e.smtp_error})"
+        except (smtplib.SMTPServerDisconnected, OSError, ssl.SSLError, TimeoutError) as e:
+            last_err = e
+            continue
+        except Exception as e:
+            return False, f"Connection failed: {type(e).__name__}: {str(e)}"
+
+    return False, f"Connection failed: {type(last_err).__name__}: {str(last_err)}"
+
 
 def _open_smtp_connection(sender: dict, password: str):
-    port = int(sender.get("smtp_port", 465))
+    port = int(sender.get("smtp_port", 465) or 465)
     server = sender.get("smtp_server", "smtp.hostinger.com")
-    context = _SSL_CONTEXT
-    if port == 465:
-        smtp = smtplib.SMTP_SSL(server, port, context=context, timeout=NETWORK_TIMEOUT_SECONDS)
-    else:
-        smtp = smtplib.SMTP(server, port, timeout=NETWORK_TIMEOUT_SECONDS)
-        smtp.ehlo()
-        smtp.starttls(context=context)
-        smtp.ehlo()
-    smtp.login(sender["email"], password)
-    return smtp
+    last_err: Exception | None = None
+    for idx, cand_port in enumerate(_smtp_port_candidates(port)):
+        try:
+            if idx > 0:
+                time.sleep(1.0)
+            return _connect_smtp_once(server, cand_port, sender["email"], password, timeout=NETWORK_TIMEOUT_SECONDS)
+        except smtplib.SMTPAuthenticationError:
+            raise
+        except (smtplib.SMTPServerDisconnected, OSError, ssl.SSLError, TimeoutError) as e:
+            last_err = e
+            continue
+    if last_err is not None:
+        raise last_err
+    raise ConnectionError("Unable to establish SMTP connection.")
 
 
 def send_one(
@@ -478,7 +513,6 @@ def run_sending_job(
         "logs": [],
         "dry_run": dry_run
     }
-    task_queue.publish_task_state("send", session_id, ACTIVE_TASKS[session_id])
 
     results = []
     sent_count = 0
@@ -486,12 +520,14 @@ def run_sending_job(
     sender_idx = 0
     session_sent_by_sender: dict[str, int] = {}
     smtp_pool: dict = {}
+    bounced_set = {k.strip().lower() for k in get_bounced_emails().keys() if k}
+    unsub_set = {k.strip().lower() for k in get_unsubscribed_emails().keys() if k}
+    counts = load_daily_counts()
 
     _WORKER_SEMAPHORE.acquire()
     try:
         for idx, contact in enumerate(recipients):
-            if ACTIVE_TASKS[session_id].get("cancel_requested") or task_queue.is_task_cancelled("send", session_id):
-                ACTIVE_TASKS[session_id]["cancel_requested"] = True
+            if ACTIVE_TASKS[session_id].get("cancel_requested"):
                 break
             recipient_email = contact.get("email", "").strip().lower()
             if not recipient_email:
@@ -519,8 +555,9 @@ def run_sending_job(
             eff_body_tpl = (body_b or body_tpl) if variant == "B" else body_tpl
 
             # Skip any previously bounced or unsubscribed email so it is never sent again
-            if is_email_bounced(recipient_email) or is_email_unsubscribed(recipient_email):
-                bounce_msg = "Skipped: recipient unsubscribed (suppressed)." if is_email_unsubscribed(recipient_email) else "Skipped: previously bounced email (suppressed)."
+            is_unsub = recipient_email in unsub_set
+            if is_unsub or recipient_email in bounced_set:
+                bounce_msg = "Skipped: recipient unsubscribed (suppressed)." if is_unsub else "Skipped: previously bounced email (suppressed)."
                 failed_count += 1
                 ACTIVE_TASKS[session_id]["failed"] = failed_count
                 log_entry = {
@@ -537,7 +574,6 @@ def run_sending_job(
                 continue
 
             # Round robin sender selection respecting per-job set amount & daily quota
-            counts = load_daily_counts()
             sender = None
             for _ in range(len(selected_senders)):
                 cand = selected_senders[sender_idx % len(selected_senders)]
@@ -615,6 +651,7 @@ def run_sending_job(
                             status = "sent"
                             details = "SMTP accepted the message."
                             increment_daily_count(sender_email)
+                            counts[sender_email] = counts.get(sender_email, 0) + 1
                             if sender.get("imap_server") and password:
                                 threading.Thread(
                                     target=save_to_sent_folder,
@@ -710,7 +747,6 @@ def run_sending_job(
         else:
             final_status = "completed" if failed_count == 0 else ("partial" if sent_count > 0 else "failed")
         ACTIVE_TASKS[session_id]["status"] = final_status
-        task_queue.publish_task_state("send", session_id, ACTIVE_TASKS[session_id])
 
         # Update session in data store
         update_session(session_id, {
@@ -734,7 +770,6 @@ def run_sending_job(
             "status": "failed",
             "details": str(e)
         })
-        task_queue.publish_task_state("send", session_id, ACTIVE_TASKS[session_id])
         update_session(session_id, {
             "status": "failed",
             "details": results
@@ -753,14 +788,12 @@ def run_sending_job(
 
 def cancel_sending_task(session_id: str) -> bool:
     """Signal an active background sending session to stop immediately."""
-    redis_cancelled = task_queue.request_task_cancel("send", session_id)
     task = ACTIVE_TASKS.get(session_id)
     if not task:
-        return redis_cancelled
+        return False
     task["cancel_requested"] = True
     if task.get("status") == "in_progress":
         task["status"] = "cancelling"
-    task_queue.publish_task_state("send", session_id, task)
     return True
 
 def start_sending_background(
@@ -783,44 +816,28 @@ def start_sending_background(
     body_b: str = "",
     business_hours_only: bool = False,
 ):
-    job_args = (
-        session_id,
-        sender_ids,
-        recipients,
-        subject_tpl,
-        body_tpl,
-        signature,
-        dry_run,
-        pause_seconds,
-        sender_passwords,
-        sender_batch_limits,
-        attachments,
-        tracking_base_url,
-        track_opens,
-        track_clicks,
-        ab_enabled,
-        subject_b,
-        body_b,
-        business_hours_only,
-    )
-    if task_queue.is_redis_enabled():
-        task_queue.publish_task_state("send", session_id, {
-            "session_id": session_id,
-            "total": len(recipients),
-            "processed": 0,
-            "sent": 0,
-            "failed": 0,
-            "status": "in_progress",
-            "current_recipient": "",
-            "logs": [],
-            "dry_run": dry_run,
-        })
-        if task_queue.enqueue_task(run_sending_job, *job_args, job_id=session_id):
-            return None
-
     thread = threading.Thread(
         target=run_sending_job,
-        args=job_args,
+        args=(
+            session_id,
+            sender_ids,
+            recipients,
+            subject_tpl,
+            body_tpl,
+            signature,
+            dry_run,
+            pause_seconds,
+            sender_passwords,
+            sender_batch_limits,
+            attachments,
+            tracking_base_url,
+            track_opens,
+            track_clicks,
+            ab_enabled,
+            subject_b,
+            body_b,
+            business_hours_only,
+        ),
         daemon=True
     )
     thread.start()

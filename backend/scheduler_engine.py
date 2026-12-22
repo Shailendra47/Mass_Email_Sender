@@ -6,7 +6,7 @@ from pathlib import Path
 
 from databases.data_manager import (
     get_scheduled_jobs, update_scheduled_job, create_session,
-    mark_group_sent, now_text, get_senders, is_email_unsubscribed,
+    mark_group_sent, now_text, get_senders, get_unsubscribed_emails, get_bounced_emails,
     save_cached_replies,
 )
 from email_engine import start_sending_background, fetch_inbox_replies
@@ -103,16 +103,19 @@ def _scheduler_loop():
                                                 replied_set.add(em)
                             except Exception:
                                 pass
+                            unsub_set = {k.strip().lower() for k in get_unsubscribed_emails().keys() if k}
+                            bounced_set = {k.strip().lower() for k in get_bounced_emails().keys() if k}
                             recipients = [
                                 r for r in recipients
                                 if (r.get("email") or "").strip().lower() not in replied_set
-                                and not is_email_unsubscribed(r.get("email") or "")
+                                and (r.get("email") or "").strip().lower() not in unsub_set
+                                and (r.get("email") or "").strip().lower() not in bounced_set
                             ]
                             if not recipients:
                                 update_scheduled_job(job_id, {
                                     "status": "completed",
                                     "executed_at": now_text(),
-                                    "details": "Skipped: all recipients already replied or unsubscribed.",
+                                    "details": "Skipped: all recipients already replied, bounced, or unsubscribed.",
                                 })
                                 continue
 

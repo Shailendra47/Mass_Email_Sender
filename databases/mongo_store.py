@@ -255,6 +255,26 @@ def upsert_collection_item(name: str, item: dict, key_field: str = "id") -> bool
         return False
 
 
+def delete_collection_item(name: str, key_val: str, key_field: str = "id") -> bool | None:
+    """Delete a single document by key_field in O(1) and evict it from _COLL_CACHE without rewriting other docs."""
+    if not key_val:
+        return False
+    db = get_db()
+    if db is None:
+        return None
+    try:
+        res = db[name].delete_one({key_field: key_val})
+        with _MONGO_LOCK:
+            cached = _COLL_CACHE.get(name)
+            if cached:
+                docs = [d for d in cached[1] if d.get(key_field) != key_val]
+                _COLL_CACHE[name] = (time.time(), docs)
+        return res.deleted_count > 0
+    except Exception as e:
+        print(f"[MONGO] Delete error ({name}): {e}")
+        return None
+
+
 def ensure_indexes() -> None:
     """Create MongoDB indexes for fast lookups, sorting, and pagination."""
     db = get_db()

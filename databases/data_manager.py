@@ -308,11 +308,49 @@ def save_senders(senders: list[dict]):
         except Exception:
             pass
 
+def _recompute_sender_quota(s: dict) -> dict:
+    daily_counts = load_daily_counts()
+    sent_today = daily_counts.get((s.get("email") or "").lower(), 0)
+    raw_max = s.get("max_emails")
+    max_emails = 200 if raw_max is None else max(0, int(raw_max))
+    s["sent_today"] = sent_today
+    s["max_emails"] = max_emails
+    s["effective_max_emails"] = max_emails
+    s["remaining_today"] = None if max_emails == 0 else max(0, max_emails - sent_today)
+    return s
+
+
+def get_senders_for_user(username: str, is_admin: bool = False) -> list[dict]:
+    """Return senders visible to the given user, applying per-user overrides on Admin senders."""
+    senders = get_senders()
+    if is_admin:
+        return senders
+    uname_l = (username or "").strip().lower()
+    visible: list[dict] = []
+    for s in senders:
+        owner = (s.get("created_by") or "admin").strip().lower()
+        if owner not in ("admin", "", uname_l):
+            continue
+        hidden_for = [str(x).strip().lower() for x in (s.get("hidden_for") or [])]
+        if uname_l and uname_l in hidden_for:
+            continue
+        copy_s = dict(s)
+        overrides = (s.get("user_overrides") or {}).get(uname_l)
+        if isinstance(overrides, dict) and overrides:
+            copy_s.update(overrides)
+            _recompute_sender_quota(copy_s)
+        visible.append(copy_s)
+    return visible
+
+
 def add_sender(data: dict) -> dict:
     senders = get_senders()
     email = data.get("email", "").strip().lower()
+    owner = (data.get("created_by") or "Admin").strip()
+    owner_l = owner.lower()
     for s in senders:
-        if s["email"].lower() == email:
+        s_owner_l = (s.get("created_by") or "admin").strip().lower()
+        if s["email"].lower() == email and (owner_l == "admin" or s_owner_l in ("admin", "", owner_l)):
             raise ValueError(f"Sender {email} already exists.")
 
     raw_max_emails = data.get("max_emails")
@@ -335,11 +373,45 @@ def add_sender(data: dict) -> dict:
         "max_delay_sec": max(0.0, float(raw_max_delay) if raw_max_delay is not None else 5.0),
         "warmup_enabled": bool(data.get("warmup_enabled", False)),
         "warmup_daily_increment": max(1, int(data.get("warmup_daily_increment") or 10)),
+        "created_by": owner,
         "created_at": now_text()
     }
     senders.append(new_sender)
     save_senders(senders)
     return new_sender
+
+def _apply_sender_fields(target: dict, data: dict) -> None:
+    if "email" in data and str(data["email"]).strip():
+        target["email"] = str(data["email"]).strip().lower()
+    if "display_name" in data:
+        target["display_name"] = str(data["display_name"]).strip()
+    if "smtp_server" in data:
+        target["smtp_server"] = str(data["smtp_server"]).strip()
+    if "smtp_port" in data:
+        target["smtp_port"] = int(data["smtp_port"])
+    if "imap_server" in data:
+        target["imap_server"] = str(data["imap_server"]).strip()
+    if "imap_port" in data:
+        target["imap_port"] = int(data["imap_port"])
+    if "sent_folder" in data:
+        target["sent_folder"] = str(data["sent_folder"]).strip()
+    if "max_emails" in data:
+        target["max_emails"] = max(0, int(data["max_emails"]))
+    if "password" in data and data["password"]:
+        target["password"] = str(data["password"]).strip()
+    if "signature" in data and data["signature"] is not None:
+        target["signature"] = str(data["signature"]).strip()
+    if "min_delay_sec" in data and data["min_delay_sec"] is not None:
+        target["min_delay_sec"] = max(0.0, float(data["min_delay_sec"]))
+    if "max_delay_sec" in data and data["max_delay_sec"] is not None:
+        target["max_delay_sec"] = max(0.0, float(data["max_delay_sec"]))
+    if "warmup_enabled" in data and data["warmup_enabled"] is not None:
+        target["warmup_enabled"] = bool(data["warmup_enabled"])
+    if "warmup_daily_increment" in data and data["warmup_daily_increment"] is not None:
+        target["warmup_daily_increment"] = max(1, int(data["warmup_daily_increment"]))
+    if "is_active" in data:
+        target["is_active"] = bool(data["is_active"])
+
 
 def update_sender(sender_id: str, data: dict) -> dict:
     senders = get_senders()
@@ -351,39 +423,43 @@ def update_sender(sender_id: str, data: dict) -> dict:
     if not target:
         raise ValueError(f"Sender with id {sender_id} not found.")
 
-    if "email" in data and data["email"].strip():
-        target["email"] = data["email"].strip().lower()
-    if "display_name" in data:
-        target["display_name"] = data["display_name"].strip()
-    if "smtp_server" in data:
-        target["smtp_server"] = data["smtp_server"].strip()
-    if "smtp_port" in data:
-        target["smtp_port"] = int(data["smtp_port"])
-    if "imap_server" in data:
-        target["imap_server"] = data["imap_server"].strip()
-    if "imap_port" in data:
-        target["imap_port"] = int(data["imap_port"])
-    if "sent_folder" in data:
-        target["sent_folder"] = data["sent_folder"].strip()
-    if "max_emails" in data:
-        target["max_emails"] = int(data["max_emails"])
-    if "password" in data and data["password"]:
-        target["password"] = data["password"].strip()
-    if "signature" in data and data["signature"] is not None:
-        target["signature"] = data["signature"].strip()
-    if "min_delay_sec" in data and data["min_delay_sec"] is not None:
-        target["min_delay_sec"] = max(0, float(data["min_delay_sec"]))
-    if "max_delay_sec" in data and data["max_delay_sec"] is not None:
-        target["max_delay_sec"] = max(0, float(data["max_delay_sec"]))
-    if "warmup_enabled" in data and data["warmup_enabled"] is not None:
-        target["warmup_enabled"] = bool(data["warmup_enabled"])
-    if "warmup_daily_increment" in data and data["warmup_daily_increment"] is not None:
-        target["warmup_daily_increment"] = max(1, int(data["warmup_daily_increment"]))
-    if "is_active" in data:
-        target["is_active"] = bool(data["is_active"])
+    _apply_sender_fields(target, data)
+    # When Admin updates base fields, propagate to all users by clearing stale per-user overrides for those keys
+    overrides_map = target.get("user_overrides")
+    if isinstance(overrides_map, dict):
+        for ov in overrides_map.values():
+            if isinstance(ov, dict):
+                for k in data.keys():
+                    ov.pop(k, None)
 
     save_senders(senders)
     return target
+
+
+def update_sender_for_user(sender_id: str, data: dict, username: str, is_admin: bool = False) -> dict:
+    """Admin edits apply globally; regular user edits apply only to their own view."""
+    if is_admin:
+        return update_sender(sender_id, data)
+    uname_l = (username or "").strip().lower()
+    senders = get_senders()
+    target = next((s for s in senders if s["id"] == sender_id), None)
+    if not target:
+        raise ValueError(f"Sender with id {sender_id} not found.")
+    owner = (target.get("created_by") or "admin").strip().lower()
+    if owner == uname_l:
+        _apply_sender_fields(target, data)
+        save_senders(senders)
+        return _recompute_sender_quota(dict(target))
+    if owner in ("admin", ""):
+        overrides_map = target.setdefault("user_overrides", {})
+        user_ov = overrides_map.setdefault(uname_l, {})
+        _apply_sender_fields(user_ov, data)
+        save_senders(senders)
+        merged = dict(target)
+        merged.update(user_ov)
+        return _recompute_sender_quota(merged)
+    raise PermissionError("You do not have permission to edit another user's sender.")
+
 
 def delete_sender(sender_id: str) -> bool:
     senders = get_senders()
@@ -392,6 +468,27 @@ def delete_sender(sender_id: str) -> bool:
         return False
     save_senders(filtered)
     return True
+
+
+def delete_sender_for_user(sender_id: str, username: str, is_admin: bool = False) -> bool:
+    """Admin deletes globally; regular user deletes own sender or hides Admin sender only for themselves."""
+    if is_admin:
+        return delete_sender(sender_id)
+    uname_l = (username or "").strip().lower()
+    senders = get_senders()
+    target = next((s for s in senders if s["id"] == sender_id), None)
+    if not target:
+        return False
+    owner = (target.get("created_by") or "admin").strip().lower()
+    if owner == uname_l:
+        return delete_sender(sender_id)
+    if owner in ("admin", ""):
+        hidden = target.setdefault("hidden_for", [])
+        if uname_l not in [str(x).strip().lower() for x in hidden]:
+            hidden.append(uname_l)
+            save_senders(senders)
+        return True
+    raise PermissionError("You do not have permission to delete another user's sender.")
 
 def update_sender_limit(sender_id: str, max_emails: int) -> dict:
     """Manually update the daily sending limit for a specific sender."""
@@ -788,11 +885,14 @@ def update_group(group_id: str, updates: dict) -> dict:
     raise ValueError(f"Group {group_id} not found.")
 
 def delete_group(group_id: str) -> bool:
+    mongo_res = mongo_store.delete_collection_item("groups", group_id, key_field="id")
+    if mongo_res is not None:
+        return mongo_res
     groups = get_groups()
     filtered = [g for g in groups if g["id"] != group_id]
     if len(filtered) == len(groups):
         return False
-    save_groups(filtered)
+    _write_json_cached(GROUPS_JSON, filtered)
     return True
 
 def mark_group_sent(group_id: str, session_id: str):

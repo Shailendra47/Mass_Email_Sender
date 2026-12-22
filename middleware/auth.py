@@ -1,5 +1,6 @@
 """Authentication, Session Token TTL (MongoDB-backed), Role Guards & Login Rate Limiting."""
 import json
+import re
 import tempfile
 import threading
 import time
@@ -76,7 +77,37 @@ def _ensure_auth_ttl_index(db):
         pass
 
 
+def _revoke_user_tokens(username: str):
+    """Invalidate all existing sessions for a user so credentials cannot stay open on two devices."""
+    uname_l = (username or "").strip().lower()
+    if not uname_l:
+        return
+    with _TOKEN_LOCK:
+        stale_tokens = [
+            tok for tok, u in TOKEN_USERS.items()
+            if ((u or {}).get("username") or "").strip().lower() == uname_l
+        ]
+        for tok in stale_tokens:
+            ACTIVE_TOKENS.discard(tok)
+            TOKEN_USERS.pop(tok, None)
+            TOKEN_EXPIRY.pop(tok, None)
+            _MISSING_TOKEN_CACHE[tok] = time.time() + 60
+        if stale_tokens:
+            _save_active_tokens()
+    db = mongo_store.get_db()
+    if db is not None:
+        try:
+            db["auth_tokens"].delete_many({"username_lower": uname_l})
+            # Also clean any legacy docs saved before username_lower field was added
+            db["auth_tokens"].delete_many({"user.username": {"$regex": f"^{re.escape(uname_l)}$", "$options": "i"}})
+        except Exception:
+            pass
+
+
 def _register_token(token: str, user: dict):
+    uname_l = ((user or {}).get("username") or "").strip().lower()
+    if uname_l:
+        _revoke_user_tokens(uname_l)
     exp_ts = time.time() + TOKEN_TTL_SECONDS
     with _TOKEN_LOCK:
         ACTIVE_TOKENS.add(token)
@@ -91,7 +122,14 @@ def _register_token(token: str, user: dict):
             exp_dt = datetime.now(timezone.utc) + timedelta(seconds=TOKEN_TTL_SECONDS)
             db["auth_tokens"].replace_one(
                 {"_id": token},
-                {"_id": token, "token": token, "user": user, "expires_at": exp_dt, "created_at": now_text()},
+                {
+                    "_id": token,
+                    "token": token,
+                    "username_lower": uname_l,
+                    "user": user,
+                    "expires_at": exp_dt,
+                    "created_at": now_text(),
+                },
                 upsert=True,
             )
         except Exception:

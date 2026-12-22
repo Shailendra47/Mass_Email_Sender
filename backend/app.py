@@ -17,7 +17,8 @@ from pydantic import BaseModel
 from pathlib import Path
 
 from databases.data_manager import (
-    get_senders, add_sender, update_sender, delete_sender, update_sender_limit,
+    get_senders, get_senders_for_user, add_sender, update_sender, update_sender_for_user,
+    delete_sender, delete_sender_for_user, update_sender_limit,
     get_sessions, get_session, create_session, update_session, delete_session,
     load_daily_counts, load_contacts_csv, get_saved_draft, save_draft,
     get_groups, get_group, create_group, update_group, delete_group, save_groups,
@@ -384,44 +385,45 @@ def check_me(authorization: Optional[str] = Header(None), auth: bool = Depends(v
 # --------------------------------------------------
 # SENDER (FROM) IDS ENDPOINTS
 # --------------------------------------------------
+def _sanitize_sender(s: dict) -> dict:
+    copy_s = {k: v for k, v in s.items() if k not in ("user_overrides", "hidden_for")}
+    copy_s["has_password"] = bool(copy_s.get("password"))
+    if "password" in copy_s:
+        copy_s["password"] = "******" if copy_s["has_password"] else ""
+    return copy_s
+
+
 @app.get("/api/senders")
-def list_senders(auth: bool = Depends(verify_admin)):
-    senders = get_senders()
-    # Mask passwords before sending to client
-    safe_senders = []
-    for s in senders:
-        copy_s = dict(s)
-        copy_s["has_password"] = bool(copy_s.get("password"))
-        if "password" in copy_s:
-            copy_s["password"] = "******" if copy_s["has_password"] else ""
-        safe_senders.append(copy_s)
-    return safe_senders
+def list_senders(authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
+    uname = _get_username_from_auth(authorization)
+    is_admin = _is_admin_auth(authorization)
+    senders = get_senders_for_user(uname, is_admin=is_admin)
+    return [_sanitize_sender(s) for s in senders]
 
 @app.post("/api/senders")
-def create_new_sender(req: SenderCreate, auth: bool = Depends(verify_admin)):
+def create_new_sender(req: SenderCreate, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
     try:
-        new_sender = add_sender(req.dict())
-        safe = dict(new_sender)
-        safe["has_password"] = bool(safe.get("password"))
-        safe["password"] = "******" if safe["has_password"] else ""
-        return {"success": True, "sender": safe}
+        payload = req.dict()
+        payload["created_by"] = "Admin" if _is_admin_auth(authorization) else _get_username_from_auth(authorization)
+        new_sender = add_sender(payload)
+        return {"success": True, "sender": _sanitize_sender(new_sender)}
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 @app.post("/api/senders/bulk")
-def create_bulk_senders(req: BulkSendersRequest, auth: bool = Depends(verify_admin)):
+def create_bulk_senders(req: BulkSendersRequest, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
     """Add multiple sender accounts at once, each with its own daily mail limit."""
     added = []
     skipped = []
+    owner = "Admin" if _is_admin_auth(authorization) else _get_username_from_auth(authorization)
     for item in req.senders:
         if not (item.email or "").strip():
             continue
         try:
-            new_sender = add_sender(item.dict())
-            safe = dict(new_sender)
-            safe["has_password"] = bool(safe.get("password"))
-            safe["password"] = "******" if safe["has_password"] else ""
-            added.append(safe)
+            payload = item.dict()
+            payload["created_by"] = owner
+            new_sender = add_sender(payload)
+            added.append(_sanitize_sender(new_sender))
         except Exception as e:
             skipped.append({"email": item.email, "reason": str(e)})
     if not added and skipped:
@@ -429,38 +431,53 @@ def create_bulk_senders(req: BulkSendersRequest, auth: bool = Depends(verify_adm
     return {"success": True, "added_count": len(added), "added": added, "skipped": skipped}
 
 @app.put("/api/senders/{sender_id}")
-def edit_sender(sender_id: str, req: SenderUpdate, auth: bool = Depends(verify_admin)):
+def edit_sender(sender_id: str, req: SenderUpdate, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
     try:
         data = {k: v for k, v in req.dict().items() if v is not None}
-        updated = update_sender(sender_id, data)
-        safe = dict(updated)
-        safe["has_password"] = bool(safe.get("password"))
-        safe["password"] = "******" if safe["has_password"] else ""
-        return {"success": True, "sender": safe}
+        updated = update_sender_for_user(
+            sender_id,
+            data,
+            username=_get_username_from_auth(authorization),
+            is_admin=_is_admin_auth(authorization),
+        )
+        return {"success": True, "sender": _sanitize_sender(updated)}
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 @app.put("/api/senders/{sender_id}/limit")
-def set_sender_limit(sender_id: str, req: SenderLimitUpdate, auth: bool = Depends(verify_admin)):
+def set_sender_limit(sender_id: str, req: SenderLimitUpdate, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
     try:
-        updated = update_sender_limit(sender_id, req.max_emails)
-        safe = dict(updated)
-        safe["has_password"] = bool(safe.get("password"))
-        safe["password"] = "******" if safe["has_password"] else ""
-        return {"success": True, "sender": safe}
+        updated = update_sender_for_user(
+            sender_id,
+            {"max_emails": max(0, int(req.max_emails))},
+            username=_get_username_from_auth(authorization),
+            is_admin=_is_admin_auth(authorization),
+        )
+        return {"success": True, "sender": _sanitize_sender(updated)}
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 @app.delete("/api/senders/{sender_id}")
-def remove_sender(sender_id: str, auth: bool = Depends(verify_admin)):
-    success = delete_sender(sender_id)
+def remove_sender(sender_id: str, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
+    try:
+        success = delete_sender_for_user(
+            sender_id,
+            username=_get_username_from_auth(authorization),
+            is_admin=_is_admin_auth(authorization),
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
     if not success:
         raise HTTPException(status_code=404, detail="Sender not found.")
     return {"success": True, "message": "Sender deleted successfully."}
 
 @app.post("/api/senders/{sender_id}/test")
-def test_sender(sender_id: str, req: TestConnectionRequest, auth: bool = Depends(verify_admin)):
-    senders = {s["id"]: s for s in get_senders()}
+def test_sender(sender_id: str, req: TestConnectionRequest, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
+    senders = {s["id"]: s for s in get_senders_for_user(_get_username_from_auth(authorization), is_admin=_is_admin_auth(authorization))}
     if sender_id not in senders:
         raise HTTPException(status_code=404, detail="Sender not found.")
     sender = senders[sender_id]
@@ -919,12 +936,6 @@ def start_async_validation(req: ValidateRequest, auth: bool = Depends(verify_adm
 def get_async_validation_status(job_id: str, auth: bool = Depends(verify_admin)):
     task = VALIDATION_TASKS.get(job_id)
     if not task:
-        try:
-            import task_queue
-        except ImportError:
-            from backend import task_queue
-        task = task_queue.get_task_state("validate", job_id)
-    if not task:
         raise HTTPException(status_code=404, detail="Validation job not found.")
     return task
 
@@ -1200,13 +1211,6 @@ def resume_interrupted_session(
 def get_send_status(session_id: str, auth: bool = Depends(verify_admin)):
     if session_id in ACTIVE_TASKS:
         return ACTIVE_TASKS[session_id]
-    try:
-        import task_queue
-    except ImportError:
-        from backend import task_queue
-    queued_state = task_queue.get_task_state("send", session_id)
-    if queued_state:
-        return queued_state
     session = get_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Session not found.")
@@ -1223,12 +1227,31 @@ def get_send_status(session_id: str, auth: bool = Depends(verify_admin)):
 # --------------------------------------------------
 # DASHBOARD MAILMERGE (Sessions & Analytics)
 # --------------------------------------------------
+def _user_identities_from_auth(authorization: Optional[str]) -> tuple[str, str, set[str]]:
+    uname_l = _get_username_from_auth(authorization).strip().lower()
+    email_l = ""
+    if authorization and authorization.startswith("Bearer "):
+        tok = authorization.split("Bearer ", 1)[1].strip()
+        u = TOKEN_USERS.get(tok) or {}
+        email_l = (u.get("email") or "").strip().lower()
+    identities = {x for x in (uname_l, email_l) if x}
+    return uname_l, email_l, identities
+
+
+def _filter_sessions_for_user(sessions: list[dict], authorization: Optional[str]) -> list[dict]:
+    uname_l, email_l, identities = _user_identities_from_auth(authorization)
+    return [
+        s for s in sessions
+        if ((s.get("created_by") or "admin").strip().lower() in identities)
+        or (email_l and (s.get("sender_email") or "").strip().lower() == email_l)
+    ]
+
+
 @app.get("/api/dashboard/stats")
 def get_dashboard_stats(scope: Optional[str] = None, authorization: Optional[str] = Header(None), auth: bool = Depends(verify_admin)):
     sessions = get_sessions()
     if scope == "user":
-        uname_l = _get_username_from_auth(authorization).strip().lower()
-        sessions = [s for s in sessions if (s.get("created_by") or "admin").strip().lower() == uname_l]
+        sessions = _filter_sessions_for_user(sessions, authorization)
     senders = get_senders()
     daily_counts = load_daily_counts()
 
@@ -1267,8 +1290,8 @@ def list_sessions(
 ):
     sessions = get_sessions()
     if scope == "user":
-        uname_l = _get_username_from_auth(authorization).strip().lower()
-        sessions = [s for s in sessions if (s.get("created_by") or "admin").strip().lower() == uname_l]
+        uname_l, _email_l, identities = _user_identities_from_auth(authorization)
+        sessions = _filter_sessions_for_user(sessions, authorization)
         user_scheduled = [
             {
                 "id": j.get("id"),
@@ -1285,7 +1308,7 @@ def list_sessions(
                 "status": "scheduled",
             }
             for j in get_scheduled_jobs()
-            if j.get("status") == "scheduled" and (j.get("created_by") or "admin").strip().lower() == uname_l
+            if j.get("status") == "scheduled" and (j.get("created_by") or "admin").strip().lower() in identities
         ]
         sessions = user_scheduled + sessions
     if q and q.strip():

@@ -1,5 +1,213 @@
 [
   {
+    "id": "job-d4cdfeeb",
+    "session_name": "Scheduled Holiday Blast",
+    "type": "direct",
+    "group_id": "grp-943b751b",
+    "group_name": "Group 1 - Commercial Cleaners",
+    "sender_ids": [
+      "s-ad2e1ad4"
+    ],
+    "sender_passwords": {},
+    "recipients": [
+      {
+        "email": "alex.cleaning@example.com",
+        "first_name": "Alex",
+        "last_name": "Taylor",
+        "company_name": "CleanCo Ltd",
+        "job_title": "Founder",
+        "website": "cleanco.co.uk"
+      },
+      {
+        "email": "sarah.cleaning@example.com",
+        "first_name": "Sarah",
+        "last_name": "Jenkins",
+        "company_name": "Sparkle Services",
+        "job_title": "Operations Head",
+        "website": "sparkle.com"
+      },
+      {
+        "email": "mike.cleaning@example.com",
+        "first_name": "Mike",
+        "last_name": "Brown",
+        "company_name": "Apex Cleaning",
+        "job_title": "General Manager",
+        "website": "apexclean.org"
+      }
+    ],
+    "subject": "Scheduled Blast to {company_name}",
+    "body": "Hello {first_name}, scheduled test message.",
+    "signature": "Best,\nHarshit",
+    "pause_seconds": 120.0,
+    "dry_run": true,
+    "is_follow_up": false,
+    "follow_up_to": null,
+    "scheduled_time_str": "2026-12-01 10:30",
+    "timezone": "America/New_York",
+    "target_timestamp": 1796139000.0,
+    "status": "completed",
+    "created_at": "2026-12-22T11:04:48+05:30",
+    "session_id": "SES-20261222-111122",
+    "error": null,
+    "executed_at": "2026-12-22T11:11:22+05:30"
+  },
+  {
+    "id": "job-7d425cda",
+    "session_name": "Scheduled Holiday Blast",
+    "type": "direct",
+    "group_id": "grp-e4923dc6",
+    "group_name": "Group 1 - Commercial Cleaners",
+    "sender_ids": [
+      "s-ad2e1ad4"
+    ],
+    "sender_passwords": {},
+    "recipients": [
+      {
+        "email": "alex.cleaning@example.com",
+        "first_name": "Alex",
+        "last_name": "Taylor",
+        "company_name": "CleanCo Ltd",
+        "job_title": "Founder",
+        "website": "cleanco.co.uk"
+      },
+      {
+        "email": "sarah.cleaning@example.com",
+        "first_name": "Sarah",
+        "last_name": "Jenkins",
+        "company_name": "Sparkle Services",
+        "job_title": "Operations Head",
+        "website": "sparkle.com"
+      },
+      {
+        "email": "mike.cleaning@example.com",
+        "first_name": "Mike",
+        "last_name": "Brown",
+        "company_name": "Apex Cleaning",
+        "job_title": "General Manager",
+        "website": "apexclean.org"
+      }
+    ],
+    "subject": "Scheduled Blast to {company_name}",
+    "body": "Hello {first_name}, scheduled test message.",
+    "signature": "Best,\nHarshit",
+    "pause_seconds": 120.0,
+    "dry_run": true,
+    "is_follow_up": false,
+    "follow_up_to": null,
+    "scheduled_time_str": "2026-12-01 10:30",
+    "timezone": "America/New_York",
+    "target_timestamp": 1796139000.0,
+    "status": "completed",
+    "created_at": "2026-12-21T18:02:52+05:30",
+    "session_id": "SES-20261222-101303",
+    "error": null,
+    "executed_at": "2026-12-22T10:13:03+05:30"
+  },
+  {
+    "id": "job-dfa79b63",
+    "session_name": "Scheduled Holiday Blast",
+    "type": "direct",
+    "group_id": "grp-94089094",
+    "group_name": "Group 1 - Commercial Cleaners",
+    "sender_ids": [
+      "s-ad2e1ad4"
+    ],
+    "sender_passwords": {},
+    "recipients": [
+      {
+        "email": "alex.cleaning@example.com",
+        "first_name": "Alex",
+        "last_name": "Taylor",
+        "company_name": "CleanCo Ltd",
+        "job_title": "Founder",
+        "website": "cleanco.co.uk"
+      },
+      {
+        "email": "sarah.cleaning@example.com",
+        "first_name": "Sarah",
+        "last_name": "Jenkins",
+        "company_name": "Sparkle Services",
+        "job_title": "Operations Head",
+        "website": "sparkle.com"
+      },
+      {
+        "email": "mike.cleaning@example.com",
+        "first_name": "Mike",
+        "last_name": "Brown",
+        "company_name": "Apex Cleaning",
+        "job_title": "General Manager",
+        "website": "apexclean.org"
+      }
+    ],
+    "subject": "Scheduled Blast to {company_name}",
+    "body": "Hello {first_name}, scheduled test message.",
+    "signature": "Best,\nHarshit",
+    "pause_seconds": 120.0,
+    "dry_run": true,
+    "is_follow_up": false,
+    "follow_up_to": null,
+    "scheduled_time_str": "2026-12-01 10:30",
+    "timezone": "America/New_York",
+    "target_timestamp": 1796139000.0,
+    "status": "completed",
+    "created_at": "2026-12-21T15:45:10+05:30",
+    "session_id": "SES-20261221-155919",
+    "error": null,
+    "executed_at": "2026-12-21T15:59:19+05:30"
+  },
+  {
+    "id": "job-09974df3",
+    "session_name": "Scheduled Holiday Blast",
+    "type": "direct",
+    "group_id": "grp-278412f2",
+    "group_name": "Group 1 - Commercial Cleaners",
+    "sender_ids": [
+      "s-ad2e1ad4"
+    ],
+    "sender_passwords": {},
+    "recipients": [
+      {
+        "email": "alex.cleaning@example.com",
+        "first_name": "Alex",
+        "last_name": "Taylor",
+        "company_name": "CleanCo Ltd",
+        "job_title": "Founder",
+        "website": "cleanco.co.uk"
+      },
+      {
+        "email": "sarah.cleaning@example.com",
+        "first_name": "Sarah",
+        "last_name": "Jenkins",
+        "company_name": "Sparkle Services",
+        "job_title": "Operations Head",
+        "website": "sparkle.com"
+      },
+      {
+        "email": "mike.cleaning@example.com",
+        "first_name": "Mike",
+        "last_name": "Brown",
+        "company_name": "Apex Cleaning",
+        "job_title": "General Manager",
+        "website": "apexclean.org"
+      }
+    ],
+    "subject": "Scheduled Blast to {company_name}",
+    "body": "Hello {first_name}, scheduled test message.",
+    "signature": "Best,\nHarshit",
+    "pause_seconds": 120.0,
+    "dry_run": true,
+    "is_follow_up": false,
+    "follow_up_to": null,
+    "scheduled_time_str": "2026-12-01 10:30",
+    "timezone": "America/New_York",
+    "target_timestamp": 1796139000.0,
+    "status": "completed",
+    "created_at": "2026-12-21T15:40:29+05:30",
+    "session_id": "SES-20261221-154429",
+    "error": null,
+    "executed_at": "2026-12-21T15:44:29+05:30"
+  },
+  {
     "id": "job-fd51dd1a",
     "session_name": "Scheduled Holiday Blast",
     "type": "direct",
